@@ -51,6 +51,7 @@ export function createAiRouteController({
   let aiCatalogCache = { at: 0, data: null };
   let aiCatalogPromise = null;
   let aiCatalogGeneration = 0;
+  let disposed = false;
   const aiCatalogOffs = [];
 
   function llmService() {
@@ -168,17 +169,21 @@ export function createAiRouteController({
     };
   }
 
-  async function getAiCatalog(refresh) {
+  async function getAiCatalog(refresh, retry = true) {
     const ttl = refresh ? 2000 : catalogTtlMs;
     if (aiCatalogCache.data && Date.now() - aiCatalogCache.at < ttl) return aiCatalogCache.data;
-    if (aiCatalogPromise) return aiCatalogPromise;
     const generation = aiCatalogGeneration;
-    const promise = buildAiCatalog();
+    const promise = aiCatalogPromise || buildAiCatalog();
     aiCatalogPromise = promise;
     try {
       const data = await promise;
-      // Do not repopulate a cache that an event invalidated while we were listing.
-      if (generation === aiCatalogGeneration) aiCatalogCache = { at: Date.now(), data };
+      // Every waiter, including joined requests, must validate its generation.
+      // Rejoin a newer lookup once; continuous provider churn cannot loop.
+      if (disposed || generation !== aiCatalogGeneration) {
+        if (retry && !disposed) return getAiCatalog(false, false);
+        throw new Error("catalog-invalidated");
+      }
+      aiCatalogCache = { at: Date.now(), data };
       return data;
     } catch (error) {
       // The endpoint must degrade instead of 500: report it through `failures[]`.
@@ -211,6 +216,8 @@ export function createAiRouteController({
   }
 
   function dispose() {
+    disposed = true;
+    invalidateAiCatalog();
     for (const off of aiCatalogOffs.splice(0)) {
       try {
         off();

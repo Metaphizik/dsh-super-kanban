@@ -137,3 +137,32 @@ test("a filesystem alias or path spelling alone cannot widen an external session
   assert.deepEqual(await read({ directory: alias, matchOnly: true }), { matched: false });
   assert.deepEqual((await read({ matchDirectories: [alias, original] })).directories, [original]);
 });
+
+test("Codex attached and review threads never use a visible slot or an intake grant", async t => {
+  const { home, now, read } = fixture(t, "codex");
+  const directory = path.join(home, "work"), other = path.join(home, "other");
+  fs.mkdirSync(path.join(home, ".codex"));
+  const db = new DatabaseSync(path.join(home, ".codex/state_5.sqlite"));
+  db.exec("CREATE TABLE threads(id,title,cwd,archived,source,thread_source,attached_thread_parent_id,updated_at,recency_at)");
+  const insert = db.prepare("INSERT INTO threads VALUES(?,'Report',?,0,?,'user',?,?,?)");
+  const second = Math.floor(now / 1000);
+  try {
+    for (let n = 0; n < 55; n++) insert.run("attached-" + n, directory, "cli", "parent", second, null);
+    insert.run("attached", other, "cli", "parent", second, null);
+    for (const [n, kind] of ["guardian_review", '"guardian_review"', '{"guardian_review":{}}'].entries())
+      insert.run("review-" + n, other, kind, null, second, null);
+    insert.run("text", other, "cli", null, second, String(second));
+    insert.run("fraction", other, "cli", null, second, second + 0.5);
+    for (const [n, kind] of ['"subagent"', '{"guardian_review":{}}'].entries())
+      db.prepare("INSERT INTO threads VALUES(?,'Report',?,0,'cli',?,NULL,?,NULL)").run("nested-" + n, other, kind, second);
+    insert.run("main", directory, "cli", null, second - 1, null);
+  } finally { db.close(); }
+  assert.deepEqual((await read({ discover: true })).directories, [{ directory, at: (second - 1) * 1000 }]);
+  assert.deepEqual((await read({ matchDirectories: [directory, other] })).directories, [directory]);
+  assert.deepEqual(await read({ directory: other, matchOnly: true }), { matched: false });
+  for (const query of [{}, { ids: ["main", "attached-0"] }, { page: { filter: "new" }, importSince: now - 3000 }]) {
+    const page = await read({ directory, ...query });
+    assert.equal(page.more, false);
+    assert.deepEqual(page.rows.map(row => row.nativeId), ["main"]);
+  }
+});

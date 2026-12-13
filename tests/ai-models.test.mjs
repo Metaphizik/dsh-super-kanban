@@ -364,3 +364,22 @@ test("only GET is accepted on /ai/models", async (t) => {
   assert.equal(post.status, 404);
   assert.equal(post.json.error, "not-found");
 });
+
+test("all in-flight model picker requests converge on a single renewed catalog after a host update", async t => {
+  const started = Promise.withResolvers(), pending = Promise.withResolvers();
+  let reads = 0;
+  const host = makeHost({ providers: [{ id: "fixture" }], models: { fixture: () => {
+    if (++reads === 1) { started.resolve(); return pending.promise; }
+    return [{ id: "new-model" }];
+  } } });
+  const { service } = await setup(t, { host });
+  const first = getCatalog(service);
+  await started.promise;
+  const joined = getCatalog(service);
+  host.onHandlers.find(entry => entry.event === "llm/models-updated").handler("fixture");
+  pending.resolve([{ id: "retired-model" }]);
+  for (const { json } of await Promise.all([first, joined, getCatalog(service)])) {
+    assert.deepEqual(json.models.map(row => row.id), ["new-model"]);
+  }
+  assert.equal(reads, 2);
+});

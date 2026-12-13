@@ -7,7 +7,7 @@ import { t } from "./i18n.mjs";
  * Rules are intentionally conservative: they must produce a useful board even
  * when the model is disabled, over quota, or offline.
  */
-import { CASUAL_MESSAGES, clip, extractArtifacts, extractSubtasks } from "./sessions.mjs";
+import { CASUAL_MESSAGES, clip, currentTurnEnd, extractArtifacts, extractSubtasks, turnOutcome } from "./sessions.mjs";
 
 export const STATUSES = ["backlog", "in_progress", "blocked", "done"];
 export const PRIORITIES = ["P0", "P1", "P2", "P3"];
@@ -185,7 +185,7 @@ function inferStatus(parsed) {
     : { total: 0, completed: 0, pending: 0, inProgress: 0 };
   const pendingTodos = todoCounts.pending + todoCounts.inProgress;
   const daysIdle = parsed.lastActivityAt > 0 ? (Date.now() - parsed.lastActivityAt) / DAY : 999;
-  const lastTurnEnd = parsed.lastTurnEnd;
+  const lastTurnEnd = currentTurnEnd(parsed);
 
   let status;
   let reason;
@@ -210,20 +210,29 @@ function inferStatus(parsed) {
     status = stale ? "backlog" : "in_progress";
     attention = requestsDecision && !stale ? "waiting_user" : null;
     reason = attention ? t("最近回复请求用户确认或提供信息") : t("上轮结束后收到新的用户要求，本轮结果尚未确认");
-  } else if (!lastTurnEnd) {
-    status = daysIdle > 14 ? "backlog" : "in_progress";
-    reason = daysIdle > 14 ? t("会话没有结束标记且已多日无活动") : t("会话没有完整的轮次结束标记");
-  } else if (lastTurnEnd.kind === "error") {
+  } else if (parsed.goal?.status === "blocked") {
     status = "blocked";
-    reason = t("最后一轮以错误结束");
-  } else if (lastTurnEnd.kind === "aborted" || lastTurnEnd.kind === "interrupted") {
+    reason = t("DSH 会话目标受阻，需要处理后再继续");
+  } else if (!lastTurnEnd) {
     status = stale ? "backlog" : "in_progress";
-    reason = stale ? t("最后一轮被中止且已多日无活动") : t("最后一轮被中止");
+    attention = parsed.hasOpenTurn && !stale ? "interrupted" : null;
+    reason = stale ? t("会话没有结束标记且已多日无活动") : t("会话没有完整的轮次结束标记");
+  } else if (turnOutcome(lastTurnEnd.kind) === "error") {
+    status = "blocked";
+    reason = lastTurnEnd.kind === "blocked" ? t("最后一轮受阻，需要处理后再继续") : t("最后一轮以错误结束");
+  } else if (lastTurnEnd.kind !== "completed") {
+    status = stale ? "backlog" : "in_progress";
+    reason = lastTurnEnd.kind === "max-tokens" ? t("本轮达到输出上限，请核对剩余工作")
+      : ["aborted", "interrupted"].includes(lastTurnEnd.kind) ? (stale ? t("最后一轮被中止且已多日无活动") : t("最后一轮被中止"))
+      : t("会话没有完整的轮次结束标记");
     attention = stale ? null : "interrupted";
-  } else if (lastTurnEnd.kind === "completed" && parsed.goal?.status === "done") {
+  } else if (parsed.goal?.status === "done") {
     status = "done";
     completionBasis = "session_goal";
     reason = t("DSH 会话目标已标记完成");
+  } else if (parsed.goal?.status === "paused") {
+    status = "backlog";
+    reason = t("DSH 会话目标已暂停");
   } else if (requestsDecision) {
     status = stale ? "backlog" : "in_progress";
     attention = stale ? null : "waiting_user";
@@ -235,7 +244,10 @@ function inferStatus(parsed) {
   } else if (todoFresh && pendingTodos > 0) {
     status = stale ? "backlog" : "in_progress";
     reason = stale ? t("最新待办仍有 {0} 项未完成且已多日无活动", [pendingTodos]) : t("最新待办仍有 {0} 项未完成", [pendingTodos]);
-  } else if (lastTurnEnd.kind === "completed" && todoFresh && todoCounts.total > 0 && pendingTodos === 0) {
+  } else if (parsed.goal?.status === "active") {
+    status = stale ? "backlog" : "in_progress";
+    reason = t("DSH 会话目标仍在进行中");
+  } else if (todoFresh && todoCounts.total > 0 && pendingTodos === 0) {
     status = "done";
     completionBasis = "session_todos";
     reason = t("最新待办全部完成且本轮正常结束");
@@ -404,7 +416,7 @@ function buildConfidence(parsed, decision) {
   let confidence = 0.42;
   if (decision.todoCounts.total > 0) confidence += 0.12;
   if (decision.todoFresh) confidence += 0.08;
-  if (parsed.lastTurnEnd) confidence += 0.12;
+  if (currentTurnEnd(parsed)) confidence += 0.12;
   if (parsed.deliverables.length > 0) confidence += 0.1;
   if (parsed.users.length >= 3) confidence += 0.05;
   if (parsed.assistants.length === 0) confidence -= 0.08;
@@ -821,5 +833,56 @@ export function normalizeAnalysis(raw, parsed, { engine = "llm", model = null } 
     engine,
     model,
     mergeWith: null,
+  };
+}
+
+/** Apply native evidence before card creation and updates, independent of storage and locks. */
+export function trustedAnalysis(analysis, options, previous = null) {
+  const rules = options.rules?.tasks?.[0];
+  if (!rules || options.engine !== "llm") return analysis;
+  const missingStatus = analysis.supplied?.status === false;
+  const nativeCompletion = ["session_todos", "session_goal"].includes(previous?.completionBasis);
+  const withdrawn = nativeCompletion && !rules.completionBasis;
+  const mustReopen = rules.pendingUserSeq || (options.context?.sessionContext?.todoCoverage === "partial" && !rules.completionBasis);
+  // A failed turn or explicit pause outranks model suggestions. If the model
+  // abstains, keep human decisions but recheck the source of automatic Done.
+  const fixed = !rules.pendingUserSeq && (rules.status === "blocked" ||
+    (rules.status === "backlog" && options.context?.sessionGoal?.status === "paused"));
+  if (fixed || (missingStatus && (withdrawn || rules.pendingUserSeq)) || (mustReopen && analysis.status === "done")) {
+    return { ...analysis, status: rules.status, progress: rules.progress, attention: rules.attention,
+      completionBasis: null, reason: rules.reason, supplied: { ...analysis.supplied, status: true, progress: true } };
+  }
+  if (missingStatus && previous) {
+    return { ...analysis, status: previous.status, attention: rules.attention,
+      completionBasis: nativeCompletion ? rules.completionBasis : previous.completionBasis };
+  }
+  if (analysis.status !== "done" || rules.completionBasis) {
+    return { ...analysis, attention: analysis.status === "done" ? null : rules.attention, completionBasis: rules.completionBasis };
+  }
+  if (rules.staleCompleted) {
+    return {
+      ...analysis,
+      status: "done",
+      progress: 100,
+      attention: null,
+      completionBasis: "history_completed",
+    };
+  }
+  if (Number(rules.daysIdle) > STALE_SESSION_DAYS) {
+    return {
+      ...analysis,
+      status: "backlog",
+      progress: rules.progress,
+      attention: rules.attention ?? null,
+      completionBasis: null,
+    };
+  }
+  return {
+    ...analysis,
+    status: "in_progress",
+    progress: rules.progress,
+    attention: rules.attention || "review",
+    completionBasis: null,
+    reason: t("{0}；等待完成依据", [analysis.reason || t("AI 建议完成")]),
   };
 }

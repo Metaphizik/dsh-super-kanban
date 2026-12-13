@@ -74,8 +74,8 @@ import { previewLocalIndex } from "./local-sources.mjs";
 import { createScanTaskIndex, matchSplitSubjects } from "./scan-task-index.mjs";
 import { createSessionExclusionIndex, pageSessionExclusions } from "./session-exclusions.mjs";
 import { createSessionReadIndex, createSessionReadLane, MAX_SESSION_READS, selectSessionPage } from "./session-reads.mjs";
-import { createSessionSource, extractToolCallDetail, RECENT_WRITE_MS } from "./sessions.mjs";
-import { STALE_SESSION_DAYS } from "./analyzer-rules.mjs";
+import { createSessionSource, currentTurnEnd, extractToolCallDetail, NATIVE_IDENTITY_REV, RECENT_WRITE_MS, turnOutcome } from "./sessions.mjs";
+import { STALE_SESSION_DAYS, trustedAnalysis } from "./analyzer-rules.mjs";
 import { createLlmAnalyzer, PROMPT_POLISH_LIMIT } from "./analyzer-llm.mjs";
 import { badRequest, classifyError, clipText, conflict, decodeId, isStringArray, json, notFound, readBody } from "./http.mjs";
 import { titleMergeScore } from "./titles.mjs";
@@ -111,7 +111,6 @@ import {
   normalizeSettingsPatch,
   positiveSeqOrNull,
   pushHistory,
-  REVIEW_KINDS,
   REVIEW_SEEN_LIMIT,
   rolloverUsage,
   shortId,
@@ -1130,7 +1129,7 @@ export function createKanbanService({ ctx, aiScanMaxMs, aiCatalogTimeoutMs, loca
     // deletion. Reuse the scan's index and stat only actual retirement candidates.
     const candidate = id => {
       const row = discoveredById.get(id), entry = cache.sessions[id], meta = entry?.meta;
-      return row && meta && !entry.unparsed && !meta.parseError && meta.nativeIdentityRev === 1 &&
+      return row && meta && !entry.unparsed && !meta.parseError && meta.nativeIdentityRev === NATIVE_IDENTITY_REV &&
         meta.delegatedRev === 1 && isMachineDelegatedSession(meta) &&
         entry.sigKey === row.sigKey && meta.file === row.file &&
         !state.settings.excludeWorkspaces.includes(row.workspaceId) &&
@@ -1356,7 +1355,7 @@ export function createKanbanService({ ctx, aiScanMaxMs, aiCatalogTimeoutMs, loca
    * the floating entry. Idempotent for the same turn; an accepted card is never
    * re-queued by a late scan of the turn the user already approved.
    */
-  function markTaskReview(task, { sessionId, seq = 0, at = Date.now(), kind = "completed" } = {}) {
+  function markTaskReview(task, { sessionId, seq = 0, at = Date.now(), kind } = {}) {
     if (!task || task.archived || !sessionId) return false;
     const nextSeq = Number(seq) > 0 ? Math.floor(Number(seq)) : 0;
     const previous = task.review;
@@ -1365,7 +1364,7 @@ export function createKanbanService({ ctx, aiScanMaxMs, aiCatalogTimeoutMs, loca
       at: Math.floor(Number(at) > 0 ? Number(at) : Date.now()),
       sessionId,
       seq: nextSeq,
-      kind: REVIEW_KINDS.has(kind) ? kind : "completed",
+      kind: turnOutcome(kind),
     };
     touchTask(task);
     return true;
@@ -1422,7 +1421,7 @@ export function createKanbanService({ ctx, aiScanMaxMs, aiCatalogTimeoutMs, loca
    */
   function markScanReview(meta, findReviewOwner) {
     const sessionId = meta?.id;
-    const seq = Number(meta?.lastTurnEnd?.seq) || 0;
+    const seq = Number(currentTurnEnd(meta)?.seq) || 0;
     if (!sessionId || !seq) return false;
     const firstSighting = !Object.hasOwn(state.reviewSeen, sessionId) || !state.reviewSeen[sessionId];
     const seen = Object.hasOwn(state.reviewSeen, sessionId) ? Number(state.reviewSeen[sessionId]) || 0 : 0;
@@ -1515,8 +1514,7 @@ export function createKanbanService({ ctx, aiScanMaxMs, aiCatalogTimeoutMs, loca
     meta.workspaceId = discovered?.workspaceId ?? previous?.workspaceId ?? null;
     meta.workspaceTitle = discovered?.workspaceTitle ?? previous?.workspaceTitle ?? null;
     meta.workspacePath = discovered?.workspacePath ?? previous?.workspacePath ?? null;
-    meta.goalText = discovered?.goalText ?? meta.goalText ?? previous?.goalText ?? null;
-    meta.goalStatus = discovered?.goalStatus ?? meta.goalStatus ?? previous?.goalStatus ?? null;
+    // Parsed goals include explicit clears and take precedence over projections.
     meta.turnOutline = turnOutline || previous?.turnOutline || [];
     // Projection ownership can change independently of immutable log bytes.
     // Keep inputs separate from the child's own parsed header/metadata.
@@ -1579,8 +1577,10 @@ export function createKanbanService({ ctx, aiScanMaxMs, aiCatalogTimeoutMs, loca
     meta.workspaceId = discovered.workspaceId ?? meta.workspaceId ?? null;
     meta.workspaceTitle = discovered.workspaceTitle ?? meta.workspaceTitle ?? null;
     meta.workspacePath = discovered.workspacePath ?? meta.workspacePath ?? null;
-    meta.goalText = discovered.goalText ?? meta.goalText ?? null;
-    meta.goalStatus = discovered.goalStatus ?? meta.goalStatus ?? null;
+    if (!meta.goalFromLog || cached?.sigKey !== discovered.sigKey || meta.file !== discovered.file) {
+      meta.goalText = discovered.goalText ?? null;
+      meta.goalStatus = discovered.goalStatus ?? null;
+    }
     meta.file = discovered.file;
     meta.dir = discovered.dir;
     meta.sig = discovered.sig;
@@ -1590,7 +1590,8 @@ export function createKanbanService({ ctx, aiScanMaxMs, aiCatalogTimeoutMs, loca
 
   function childEvidenceRow(meta) {
     const outcome = { completed: t("本轮结束"), error: t("以错误结束"), aborted: t("已中止"), interrupted: t("已中断") };
-    const label = meta.isLive ? t("运行中") : outcome[meta.lastTurnEnd?.kind] || t("状态待确认");
+    const end = currentTurnEnd(meta);
+    const label = meta.isLive ? t("运行中") : outcome[end && turnOutcome(end.kind)] || t("状态待确认");
     const count = meta.childEvidence.deliveries;
     return {
       id: `e_${meta.id.slice(-6)}_subagent`, kind: meta.isLive ? "tool" : "artifact",
@@ -1851,7 +1852,7 @@ export function createKanbanService({ ctx, aiScanMaxMs, aiCatalogTimeoutMs, loca
   async function runScanBody(mode, workspaceId, targets) {
     const indexTicket = requestIndex.ticket();
     const discovery = await scanReads.read({ kind: "discover" }, scanAbort.signal);
-    state.scan.discoveryIncomplete = discovery.inaccessible;
+    state.scan.discoveryIncomplete = discovery.inaccessible || Boolean(discovery.segmented);
     const registryIssue = discovery.diagnostics?.find(entry => entry.kind === "workspace-registry");
     if (registryIssue) {
       // DSH can start without a registry: a fresh profile may legitimately use
@@ -1866,7 +1867,7 @@ export function createKanbanService({ ctx, aiScanMaxMs, aiCatalogTimeoutMs, loca
         throw new Error(t("暂时无法确认会话属于哪个工作区。请等 DSH 工作区列表恢复后重新扫描。"));
       }
     }
-    if (!discovery.complete && discovery.sessions.length === 0 &&
+    if (!discovery.complete && !discovery.segmented && discovery.sessions.length === 0 &&
         (!discovery.missingRoot || Object.keys(cache.sessions).length || sessionsById.size)) {
       throw new Error(t("会话目录暂不可读，请检查 DSH 数据目录后重试"));
     }
@@ -1944,7 +1945,7 @@ export function createKanbanService({ ctx, aiScanMaxMs, aiCatalogTimeoutMs, loca
         const needsMaintenanceCheck =
           retirementCandidateSessions.has(discovered.id) &&
           !cached?.meta?.parseError &&
-          (cached?.meta?.delegatedRev !== 1 || cached.meta.nativeIdentityRev !== 1 || cached.unparsed || changed);
+          (cached?.meta?.delegatedRev !== 1 || cached.meta.nativeIdentityRev !== NATIVE_IDENTITY_REV || cached.unparsed || changed);
         if (latest < cutoff && !source.sessionLiveness(meta || discovered) && !needsMaintenanceCheck) {
           state.scan.historicalSkipped += 1;
           if (meta) {
@@ -1974,7 +1975,8 @@ export function createKanbanService({ ctx, aiScanMaxMs, aiCatalogTimeoutMs, loca
         // every incremental scan (the error path stores the current signature
         // for that reason). A later file change still retries via `changed`.
         const metadataStale =
-          Boolean(cached?.meta) && (cached.meta.nativeIdentityRev !== 1 || cached.meta.titleRev !== 2 ||
+          Boolean(cached?.meta) && (cached.meta.nativeIdentityRev !== NATIVE_IDENTITY_REV || cached.meta.titleRev !== 2 ||
+            (cached.meta.goalText ?? null) !== (meta?.goalText ?? null) || (cached.meta.goalStatus ?? null) !== (meta?.goalStatus ?? null) ||
             (cached.meta.catalogParent || null) !== (discovered.parentSession || null) ||
             (cached.meta.catalogDepth || 0) !== (discovered.delegationDepth || 0) ||
             !Number.isSafeInteger(cached.meta.lastOwnerIntentSeq) || typeof cached.meta.casualConversation !== "boolean" || cached.meta.delegatedRev !== 1 ||
@@ -2455,7 +2457,8 @@ export function createKanbanService({ ctx, aiScanMaxMs, aiCatalogTimeoutMs, loca
         aiBudget: state.scan.aiBudget,
         aiPending: state.scan.aiPending,
         providerStopCode,
-      }) + (discovery.inaccessible ? t(" · 部分会话目录无法读取，请检查后重试") : ""));
+      }) + (discovery.segmented ? t(" · 检测到 DSH 的 SQLite 存储，仅扫描未迁移的文件会话") : "")
+         + (discovery.inaccessible ? t(" · 部分会话目录无法读取，请检查后重试") : ""));
       scanHasConclusion = true;
     }
     broadcastScan(true);
@@ -2614,44 +2617,6 @@ export function createKanbanService({ ctx, aiScanMaxMs, aiCatalogTimeoutMs, loca
     };
   }
 
-  function trustedAnalysis(analysis, options) {
-    const rules = options.rules?.tasks?.[0];
-    if (!rules || options.engine !== "llm") return analysis;
-    if ((rules.pendingUserSeq || (options.context?.sessionContext?.todoCoverage === "partial" && !rules.completionBasis)) && analysis.status === "done") {
-      return { ...analysis, status: rules.status, progress: rules.progress, attention: rules.attention,
-        completionBasis: null, reason: rules.reason };
-    }
-    if (analysis.status !== "done" || rules.completionBasis) {
-      return { ...analysis, attention: analysis.status === "done" ? null : rules.attention, completionBasis: rules.completionBasis };
-    }
-    if (rules.staleCompleted) {
-      return {
-        ...analysis,
-        status: "done",
-        progress: 100,
-        attention: null,
-        completionBasis: "history_completed",
-      };
-    }
-    if (Number(rules.daysIdle) > STALE_SESSION_DAYS) {
-      return {
-        ...analysis,
-        status: rules.status === "blocked" ? "blocked" : "backlog",
-        progress: rules.progress,
-        attention: rules.attention ?? null,
-        completionBasis: null,
-      };
-    }
-    return {
-      ...analysis,
-      status: rules.status === "blocked" ? "blocked" : "in_progress",
-      progress: rules.progress,
-      attention: rules.attention || "review",
-      completionBasis: null,
-      reason: t("{0}；等待完成依据", [analysis.reason || t("AI 建议完成")]),
-    };
-  }
-
   function createTaskFromAnalysis(analysis, meta, taskId, options) {
     analysis = trustedAnalysis(analysis, options);
     const nowIso = new Date().toISOString();
@@ -2711,16 +2676,7 @@ export function createKanbanService({ ctx, aiScanMaxMs, aiCatalogTimeoutMs, loca
     if (task.archived) return;
     const before = options.engine === "rules" && !options.explicit ? JSON.stringify(task) : null;
     const supplied = field => !analysis.supplied || analysis.supplied[field] === true;
-    analysis = trustedAnalysis(analysis, options);
-    if (!supplied("status")) {
-      const pending = options.rules?.tasks?.[0];
-      // A missing model status is not a request to reopen/close work. An
-      // actual new owner request is still stronger than an old completion.
-      const lostTodoProof = ["partial", "clipped"].includes(options.context?.sessionContext?.todoCoverage) &&
-        task.completionBasis === "session_todos" && pending && !pending.completionBasis;
-      analysis = { ...analysis, status: pending?.pendingUserSeq || lostTodoProof ? pending.status : task.status,
-        completionBasis: pending?.pendingUserSeq || lostTodoProof ? null : task.completionBasis };
-    }
+    analysis = trustedAnalysis(analysis, options, task);
     if (task.acceptanceCriteria && task.status !== "done" && analysis.status === "done") {
       analysis = { ...analysis, status: "in_progress", attention: "acceptance", completionBasis: null };
     }
@@ -2768,7 +2724,7 @@ export function createKanbanService({ ctx, aiScanMaxMs, aiCatalogTimeoutMs, loca
     if (!locked.has("goal") && !locked.has("goalObject")) {
       const nextGoal = context.sessionGoal?.text
         ? goalObjectFor(analysis, context, analysis.status)
-        : { ...(task.goal || { text: "", status: "none", source: "task" }) };
+        : task.goal?.source === "session" || !task.goal ? { text: "", status: "none", source: "task" } : { ...task.goal };
       if (!context.sessionGoal?.text && analysis.goalText) {
         nextGoal.text = clipText(analysis.goalText, GOAL_TEXT_LIMIT);
         nextGoal.source = "task";
@@ -4546,7 +4502,7 @@ export function createKanbanService({ ctx, aiScanMaxMs, aiCatalogTimeoutMs, loca
     const ignored = exclusions.entries(state.ignoredSessions);
     const sessions = rows.map((meta, index) => ({
       id: meta.id, title: meta.title, workspaceTitle: meta.workspaceTitle, parentId: meta.parentSession,
-      isLive: liveness[index], lastTurnEnd: mapTurnEndKind(meta.lastTurnEnd?.kind), ignored: ignored.has(meta.id),
+      isLive: liveness[index], lastTurnEnd: mapTurnEndKind(currentTurnEnd(meta)?.kind), ignored: ignored.has(meta.id),
     }));
     return { ok: true, sessions, total };
   }
@@ -4919,8 +4875,8 @@ export function createKanbanService({ ctx, aiScanMaxMs, aiCatalogTimeoutMs, loca
           const task = primaryTaskForSession(id);
           if (task) {
             const turn = { sessionId: id, seq: positiveSeqOrNull(event.seq) || 0,
-              at: Date.now(), kind: event.data?.reason?.kind || "completed" };
-            if (meta?.nativeIdentityRev === 1 && meta.delegatedRev === 1 && Number.isSafeInteger(meta.lastOwnerIntentSeq) && meta.hasUserMessages && !meta.parseError) pinTurn(task, turn);
+              at: Date.now(), kind: event.data?.reason?.kind };
+            if (meta?.nativeIdentityRev === NATIVE_IDENTITY_REV && meta.delegatedRev === 1 && Number.isSafeInteger(meta.lastOwnerIntentSeq) && meta.hasUserMessages && !meta.parseError) pinTurn(task, turn);
             else observeColdTurn(task, turn);
           }
         }

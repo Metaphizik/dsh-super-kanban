@@ -357,6 +357,7 @@ test("drawer order follows filtered workspaces, parent tasks and due dates", () 
   assert.deepEqual(ids("list", "review"), ["child", "other", "parent"]);
   assert.deepEqual(ids("hierarchy", "review"), ["other", "parent", "child"]);
   assert.deepEqual(ids("schedule", ""), ["child", "other", "parent"]);
+  assert.deepEqual(ids("schedule", "due"), ["child"]);
 });
 
 test("relation and merge pickers bound their option lists and find distant exact IDs", () => {

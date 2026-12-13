@@ -428,7 +428,7 @@ DSH 模型变更事件可使缓存失效。`?refresh=1` 可主动刷新，距上
     "parentSession": "session-...|null",   // 子代理会话的父会话
     "delegationDepth": 0,                  // 委派层级（主会话为 0）
     "isLive": false,                       // 是否仍在进行中的 turn
-    "goalText": "DSH Session Goal 文本|null", "goalStatus": "active|done|null",
+    "goalText": "DSH Session Goal 文本|null", "goalStatus": "active|paused|blocked|done|null",
     "todos": [ { "content": "待办内容", "status": "pending|in_progress|completed" } ],
     "todoTotal": 8, "todoDone": 5
   },
@@ -441,6 +441,8 @@ DSH 模型变更事件可使缓存失效。`?refresh=1` 可主动刷新，距上
   ]
 }
 ```
+
+会话详情中的 `goalStatus` 表示 DSH 原生目标阶段。卡片的 `goal.status` 仍使用 `active|done|none`。日志的目标变更优先于投影，清除目标后返回空值。用户分支只返回继承边界以后的工作，回退会话保留原始历史。新轮次开始且未结束时，卡片 `sessionContext.lastTurnEnd` 为 `null`，历史结束事件仍留在时间线。
 
 ### GET `/session/:sessionId/tool-call`
 

@@ -1,6 +1,6 @@
 # 架构说明
 
-Super Kanban 是一个 **DSH 插件包**，由两个半边组成：
+Super Kanban 是一个 **DSH 插件包**，由浏览器客户端与宿主服务组成：
 
 ```mermaid
 flowchart TD
@@ -40,9 +40,13 @@ flowchart TD
 | `server/source-records.mjs` | 来源标识、目录与记录归一化（存储层和工具适配器共用） |
 | `server/board-response.mjs` | 看板快照、展示投影与 HTTP 条件读取（ETag / 304） |
 | `server/scan-task-index.mjs` | 扫描期间按任务 ID、会话绑定和验收归属查找任务，命令提交后按需重建 |
-| `server/local-sources.mjs` | 各工具只读适配器（Codex / OpenCode / Claude Code / WorkBuddy / Antigravity）与限时工作线程。SQLite 查询共享分页前资格条件，多工具导入完成全部只读检查后单事务保存；发现/预览句柄驻留内存，人工关联与凭据随任务持久化 |
+| `server/local-sources.mjs` | 只读来源调度、限时工作线程、授权时间窗口、查询与分页 |
+| `server/sqlite-adapters.mjs` | Codex、OpenCode、WorkBuddy 和 Antigravity 的索引定位、可见性条件、时间字段与目录解析 |
 | `server/sessions.mjs` | 会话扫描与解析：发现、zstd 解压、事件解析、摘要 / 证据 / 子任务 / 产物提取 |
-| `server/analyzer-rules.mjs` | 本地规则引擎：从解析结果推导任务、状态、进度、问题、优先级 |
+| `server/session-goal.mjs` | 解析目标投影与日志变更，统一旧格式和 v4 的目标阶段 |
+| `server/claude-index.mjs` | 在外部来源工作线程内按文件名与首个主会话目录核实 Claude Code 会话，限量读取标题 |
+| `server/analysis-text.mjs` | 在生成研判摘录、绑定卡片提示和纠错请求时遮盖常见凭据，保留本地证据 |
+| `server/analyzer-rules.mjs` | 从解析结果推导任务、状态、进度、问题、优先级。`trustedAnalysis` 在写卡前核对模型建议与原生证据 |
 | `server/native-llm.mjs` | 惰性获取 DSH 模型服务、选择推理设置、读取流式输出和映射用量 |
 | `server/analyzer-llm.mjs` | 可选 LLM 引擎，负责研判提示词、JSON 提取、重试与预算 |
 | `server/quick-chat.mjs` | 快聊模型调用，负责各模式的提示词、参考资料校验、流式 HTTP 响应、并发、断开取消和限时 |
@@ -256,6 +260,8 @@ LLM 请求经 **DSH 原生 LLM 服务**（`ctx.llm`）发出：插件不再直�
 | 新建会话并预置提示词 | `uiWorkspace.startSession(workspaceId, { prompt })` |
 | 把提示词放入输入框（不发送） | `sessions.binding(id)` + `conversation.input.requestDraftInitialization` |
 | 产物在 DSH 中预览 | `sidebarRight.openResource("dsh-resource://file/session/...")` |
+| 在桌面打开或定位文件 | `remote.workspaceFiles.stat` 解析来源会话路径。优先使用 `remote.desktopFiles.canOpen/open`，缺少该服务时使用旧版 `remote.session`。拒绝或服务切换后不重放操作 |
+| 会话运行与审批 | 根组件的 `useSessionStatus` 按会话 ID 读取 `running` 和 `pendingInteraction`，隐藏侧栏暂停更新 |
 | 右栏终端 | `sidebarRight.openTab("terminal")` |
 | 右栏全屏 | `sidebarRight.focusedTarget(el)` + `toggleFullscreen(target)` |
 
@@ -277,9 +283,17 @@ LLM 请求经 **DSH 原生 LLM 服务**（`ctx.llm`）发出：插件不再直�
 
 > 插件对会话日志 **只读**，不会写入或修改 `~/.dsh/sessions`。
 
+同一个 `parentSession` 既可能表示分支来源，也可能表示代理委派。用户分支从最后一条 `session/end-seed` 的 `inherited: true` 标记起读取，回退保留历史。子代理目录或非零委派深度优先于分支推断。日志身份冲突时跳过该会话。当前扫描支持默认的 v4 文件存储，未接入 DSH 的可选 SQLite 会话后端。
+
+除正常结束外，`blocked` 和 `error` 进入受阻状态，`max-tokens` 及无法识别的结束原因要求复核。未结束的轮次、新请求和人工锁定字段仍沿用各自的保护规则。
+
 ### 会话投影缓存
 
 `$DSH_HOME/storages/session_projcache/sessions/<session-id>.json` 用于快速读取标题与 DSH Session Goal（`record.rows.goal.val.current`）。缓存缺失或损坏时，插件回退到从会话日志推断。
+
+DSH 0.3 的[目标投影](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.3.0-rc.1/packages/goal/goal/src/types.ts)把目标正文和阶段放在 `current.goal.objective` 与 `current.goal.phase`。会话中最近一次 `goal/change` 优先，包括清除操作。旧版目标仅有投影时，增量扫描也会检查其变动。自动续跑消息不会充当用户的新要求。
+
+`currentTurnEnd` 区分历史结束事件和当前轮次结果。新一轮未结束时，即使活跃锁已过期，规则、模型摘要、会话详情和子代理证据都不能借用之前的完成标记。模型省略状态时，`trustedAnalysis` 核对上次的自动完成依据。依据消失时按当前规则重算，写入仍遵守字段锁与人工验收。
 
 会话标题优先取日志里最新一条可用的 `session/title` 事件（空标题或看起来像文件路径的标题会跳过）；投影缓存里的标题只作兜底，因为它常常是扫描器早期写入的占位「会话 + id 后六位」。解析缓存的指纹仍包含 `meta.title`，以便在没有事件标题、只改了投影缓存时失效；有事件标题时结果不随投影缓存标题变化，但不会因此少一次命中。
 

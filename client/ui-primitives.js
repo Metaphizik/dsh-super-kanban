@@ -111,6 +111,9 @@ function Svg({ size = 16, children, ...props }) {
 }
 
 const ICONS = {
+  calendar: (p) => h(Svg, p, h("rect", { x: 3, y: 5, width: 18, height: 16, rx: 3 }), h("path", { d: "M7.5 3v4m9-4v4M3 10h18M8 15h3" })),
+  clock: (p) => h(Svg, p, h("circle", { cx: 12, cy: 12, r: 9 }), h("path", { d: "M12 7v5l3.5 2" })),
+  link: (p) => h(Svg, p, h("path", { d: "M9 15l6-6M10 7l3-3a5 5 0 0 1 7 7l-3 3M14 17l-3 3a5 5 0 0 1-7-7l3-3" })),
   bulb: (p) => h(Svg, p, h("path", { d: "M9 18h6m-5 3h4M8 14.5a6 6 0 1 1 8 0c-.7.7-1 1.2-1 2h-6c0-.8-.3-1.3-1-2Z" })),
   chat: (p) => h(Svg, p, h("path", { d: "M20 5H4a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h5l4 3.5V17h7a1 1 0 0 0 1-1V6a1 1 0 0 0-1-1z" })),
   board: (p) =>

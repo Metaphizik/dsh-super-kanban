@@ -64,6 +64,7 @@ does not collect telemetry.
 ### Where model requests go (data recipients)
 
 - Analysis sends a system prompt, a **compacted session digest** (≤1.5KB per session) and, only when there is a corresponding card, that card’s short title and status. It does not include neighboring cards or board task IDs. The digest can contain recent messages, todo and error summaries, and file paths.
+- The analysis path masks common credential patterns in excerpts, the bound title and malformed output reused for a correction. Examples include authorization headers, key assignments, common command-line token and password flags, URL passwords and PEM private keys. This is a best-effort filter. Unrecognized secrets and private project information may remain. Keep network analysis off for sensitive work. The filter leaves local source evidence intact and does not cover Quick chat or AI polishing.
 - Handoff generation is local. Choosing **AI 润色** sends the current draft of up to 3,000 characters to the configured model, including any criteria, paths and source references present in the draft.
 - Project and task notes stay in board state and are included in local exports.
 - Quick chat sends its mode instruction and the submitted text (up to 4,000

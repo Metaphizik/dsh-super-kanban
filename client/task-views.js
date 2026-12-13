@@ -86,7 +86,7 @@ function taskCollectionRows(tasks, mode, preset, signals, now) {
   if (preset === "open") matches = tasks.filter((task) => !task.archived && task.status !== "done");
   if (preset === "casual") matches = tasks.filter((task) => task.casualConversation);
   if (mode === "schedule") {
-    const schedule = taskSchedule(matches, now);
+    const schedule = taskSchedule(matches, now, preset === "due");
     return { rows: Object.values(schedule).flat(), schedule };
   }
   const sorted = matches.slice().sort(compareTasks);
@@ -234,6 +234,9 @@ function TaskCollection({ mode, scopeContext, pageKey = "", listGroup = "flat", 
       onChange: (event) => togglePreset("review", event.target.checked) }), t("仅显示待确认（{0}）", [reviewCount])) : null;
   const openFilter = preset === "open" ? h("label", { className: "sk-inline-actions" },
     h("input", { type: "checkbox", checked: true, onChange: () => togglePreset("open", false) }), t("仅显示未完成")) : null;
+  const dueFilter = effectiveMode === "schedule" ? h("label", { className: "sk-inline-actions sk-due-filter" },
+    h("input", { type: "checkbox", checked: preset === "due", disabled: busy,
+      onChange: event => togglePreset("due", event.target.checked) }), t("只看逾期和今天到期")) : null;
   const choices = new Map(checked.map(choice => [choice.id, choice]));
   const selected = choices.size ? sorted.filter(task => sameTaskChoice(choices.get(task.id), task)) : [];
   const active = selected.map((task) => task.id), checkedIds = new Set(active);
@@ -319,11 +322,39 @@ function TaskCollection({ mode, scopeContext, pageKey = "", listGroup = "flat", 
     }
   };
 
+  // Moving across date groups remounts the row. Restore lost keyboard
+  // focus only in this view and never steal it from an intervening action.
+  const dateFocus = React.useRef(null);
+  React.useLayoutEffect(() => {
+    const pending = dateFocus.current;
+    if (!pending) return;
+    const root = scroller.current;
+    if (!root || pending.scope !== scope || pending.page !== window.page) {
+      dateFocus.current = null;
+      return;
+    }
+    if (pending.trigger.isConnected) return;
+    dateFocus.current = null;
+    if (root.ownerDocument.activeElement !== root.ownerDocument.body) return;
+    if (!sorted.some(task => sameTaskChoice(pending.choice, task) && task.dueDate === pending.date)) {
+      // Moving to tomorrow can remove the final result from the due filter.
+      if (preset === "due" && tasks.some(task => sameTaskChoice(pending.choice, task) && task.dueDate === pending.date))
+        root.querySelector(".sk-due-filter input")?.focus();
+      return;
+    }
+    const moved = Array.from(root.querySelectorAll("[data-sk-date-row]")).find(node => node.dataset.skDateRow === pending.choice.id);
+    (moved || root.querySelector(".sk-task-row-main"))?.focus();
+  }, [scope, sorted, window.page, tasks, preset]);
   // Resolve local calendar days on activation: an open board can cross midnight or a DST change.
-  const setRelativeDueDate = (id, offset) => {
+  const setRelativeDueDate = async (task, offset, trigger) => {
     const date = new Date(Date.now());
     date.setDate(date.getDate() + offset);
-    onSetDueDate(id, localDateKey(date));
+    const due = localDateKey(date);
+    const pending = trigger && trigger.ownerDocument.activeElement === trigger
+      ? { scope, page: window.page, choice: taskChoice(task), date: due, trigger } : null;
+    dateFocus.current = pending;
+    const saved = await onSetDueDate(task.id, due);
+    if (!saved && dateFocus.current === pending) dateFocus.current = null;
   };
 
   const listHeaderBar = isListMode ? h("div", { className: "sk-list-controls" },
@@ -333,10 +364,15 @@ function TaskCollection({ mode, scopeContext, pageKey = "", listGroup = "flat", 
         label: t("列表分组"),
         value: listGroup,
         segmented: true,
-        onChange: (next) => { setChecked([]); setDeleteReview(null); onListGroup(next); },
+        onChange: (next) => {
+          setChecked([]); setDeleteReview(null);
+          if (preset === "due" && next !== "schedule") onPreset("");
+          onListGroup(next);
+        },
         options: Object.entries(LIST_GROUP_LABELS).map(([value, label]) => ({ value, label })),
       })) : null,
     h("div", { className: "sk-batchbar", style: { margin: 0 } },
+      dueFilter,
       reviewFilter,
       openFilter,
       casualFilter,
@@ -470,15 +506,19 @@ function TaskCollection({ mode, scopeContext, pageKey = "", listGroup = "flat", 
         disabled: busy || (active.length >= 200 && !checkedIds.has(task.id)),
         onChange: (event) => toggleRowCheck(task, event.target.checked, Boolean(event.nativeEvent?.shiftKey || event.shiftKey)),
       }) : null,
-      h("button", { className: "sk-task-row-main", type: "button", "aria-haspopup": "dialog", onClick: () => onOpen(task.id) },
+      h("button", { className: "sk-task-row-main", type: "button", "data-sk-date-row": effectiveMode === "schedule" ? task.id : undefined,
+        "aria-haspopup": "dialog", onClick: () => onOpen(task.id) },
         h("span", { className: "sk-task-row-title" }, h("span", { className: cx("sk-dot", "is-" + statusOf(task)) }), task.title),
         summary ? h("span", { className: "sk-task-row-summary" }, summary) : null,
         h("span", { className: "sk-task-row-meta" },
           running ? h("span", { className: cx("sk-run-label", task.sessionContext?.estimated && "is-estimated") }, running) : null,
           rowMeta.filter(Boolean).join(" · "))),
-      allowQuickDate && onSetDueDate && !task.dueDate && statusOf(task) !== "done" ? h("span", { className: "sk-row-due-quick" },
-        h("button", { type: "button", className: "sk-text", onClick: () => setRelativeDueDate(task.id, 0) }, t("设今天")),
-        h("button", { type: "button", className: "sk-text", onClick: () => setRelativeDueDate(task.id, 1) }, t("设明天"))) : null,
+      allowQuickDate && onSetDueDate && !task.archived && statusOf(task) !== "done" ? h("span", {
+        className: "sk-row-due-quick", role: "group", "aria-label": task.title },
+        h("button", { type: "button", className: "sk-text", onClick: event => setRelativeDueDate(task, 0, event?.currentTarget) },
+          task.dueDate ? t("改到今天") : t("设今天")),
+        h("button", { type: "button", className: "sk-text", onClick: event => setRelativeDueDate(task, 1, event?.currentTarget) },
+          task.dueDate ? t("改到明天") : t("设明天"))) : null,
       taskActions.button(task),
       actions.length ? h("div", { className: "sk-attention-actions" },
         actions.map(([key, label, invoke], index) => h("button", {
@@ -492,17 +532,20 @@ function TaskCollection({ mode, scopeContext, pageKey = "", listGroup = "flat", 
 
   if (effectiveMode === "schedule") {
     const schedules = h(NativeSchedules, { openSession });
-    if (!groups.length) return h("div", { className: "sk-collection" }, listHeaderBar, schedules,
-      h(TaskEmptyState, { title: tasks.length ? t("当前范围没有未完成的任务") : emptyText, help: !tasks.length ? emptyHelp : null,
-        onAction: !tasks.length ? onClear : null, label: clearLabel }));
+    if (!groups.length) return h("div", { ref: scroller, className: "sk-collection" }, listHeaderBar, schedules,
+      h(TaskEmptyState, { title: preset === "due" ? t("没有逾期或今天到期的任务") :
+        preset === "review" ? t("当前范围没有待确认任务") : preset === "casual" ? t("当前范围没有闲聊任务") :
+        tasks.length ? t("当前范围没有未完成的任务") : emptyText, help: !tasks.length ? emptyHelp : null,
+        onAction: preset === "due" ? () => togglePreset("due", false) : !tasks.length ? onClear : null,
+        label: preset === "due" ? t("查看完整日程") : clearLabel }));
     return h("div", { ref: scroller, className: "sk-collection", "aria-label": t("任务日程") }, listHeaderBar, schedules, pager,
       window.sections.map(({ key, title, items, visible, open }) => {
-        const rows = open ? h("ul", { className: "sk-task-list" }, visible.map((task) => row(task, 0, { allowQuickDate: key === "undated" }))) : null;
+        const rows = open ? h("ul", { className: "sk-task-list" }, visible.map((task) => row(task, 0, { allowQuickDate: key === "undated" || key === "overdue" }))) : null;
         return key === "undated"
           ? h("details", { key, className: "sk-workspace-group", open,
               onToggle: (event) => { if (event.currentTarget.open !== open) setDisclosure("schedule:undated", event.currentTarget.open); } },
             h("summary", null, title, h("span", null, items.length)), rows)
-          : h("section", { key, className: "sk-schedule-group" }, h("h2", null, title, h("span", null, items.length)), rows);
+          : h("section", { key, className: "sk-schedule-group", "data-deadline": key }, h("h2", null, title, h("span", null, items.length)), rows);
       }));
   }
 

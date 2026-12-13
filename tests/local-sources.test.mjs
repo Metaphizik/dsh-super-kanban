@@ -101,6 +101,10 @@ test("Antigravity matches complete file URIs and only root conversations",async 
   const insert=db.prepare("INSERT INTO conversation_summaries VALUES(?,?,?,?,?,?)");
   for(const [id,dir,depth] of [["ok",directory,0],["other",directory+"-extra",0],["child",directory,1]])
     insert.run(id,id,JSON.stringify([pathToFileURL(dir).href]),new Date(cfg.now).toISOString(),depth,"");
+  for (const suffix of ["?other", "#other", "?"]) {
+    const uri = pathToFileURL(directory).href + suffix;
+    insert.run("invalid" + suffix.length, "Invalid", JSON.stringify([uri]), new Date(cfg.now).toISOString(), 0, "");
+  }
   db.close();
   await assertDirectoryMatch("antigravity", cfg);
   assert.deepEqual((await readLocalIndex({ tool:"antigravity", discover:true },cfg)).directories.map((r) => r.directory).sort(),

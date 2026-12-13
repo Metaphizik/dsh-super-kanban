@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.12.5] - 2026-12-13
+
+- 兼容 DSH 0.3.0-rc.1 的桌面文件接口，保留旧版打开和定位操作。
+- 区分用户分支、回退和子代理，过滤分支继承的任务证据。
+- 读取 DSH 目标的创建、变更和清除。目标受阻、轮次异常或输出截断时，不再用已完成的待办推断整个任务完成。
+- Codex 主会话列表排除挂靠线程和后台审查。Claude Code 优先使用已核实目录中的手动改名。
+- 自动研判遮盖常见凭据。模型切换时丢弃过时的目录响应，异常结束的输出不再写入看板。
+- 新一轮未结束时，规则和模型摘要不再沿用上轮完成标记。异常助手消息不会中断后续解析。模型漏填状态时重新核对原生完成依据，保留人工锁定。
+- 点击页头提醒只看逾期和今天到期的任务，保留当前搜索和项目范围。可直接改期并返回完整日程。
+- 拆分外部索引适配器，统一发现、分页、刷新与自动建卡的来源校验。DSH 已迁移到 SQLite 的会话暂不解析，扫描会提示覆盖不完整。
+
+English: This release supports DSH 0.3.0-rc.1 alongside the existing 0.2 line. It separates branch work from inherited evidence, checks native goals and unfinished turns before accepting model suggestions, improves local agent metadata matching and adds a filtered deadline view with quick rescheduling. DSH scans require v4 file logs and report partial coverage for SQLite migrations.
+
 ## [0.12.4] - 2026-12-11
 
 ### 修复
@@ -663,7 +676,8 @@ workspace into a maintainable task board.
   v0.5.0 model requests go through the DSH native model service — see the
   current SECURITY.md.)*
 
-[Unreleased]: https://github.com/topmindspace/dsh-super-kanban/compare/v0.12.4...HEAD
+[Unreleased]: https://github.com/topmindspace/dsh-super-kanban/compare/v0.12.5...HEAD
+[0.12.5]: https://github.com/topmindspace/dsh-super-kanban/compare/v0.12.4...v0.12.5
 [0.12.4]: https://github.com/topmindspace/dsh-super-kanban/compare/v0.12.3...v0.12.4
 [0.12.3]: https://github.com/topmindspace/dsh-super-kanban/compare/v0.12.2...v0.12.3
 [0.12.2]: https://github.com/topmindspace/dsh-super-kanban/compare/v0.12.1...v0.12.2

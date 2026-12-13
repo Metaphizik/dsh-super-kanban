@@ -51,3 +51,18 @@ test("global Claude discovery does not advertise a folder that its exact-directo
   assert.deepEqual((await read({discover:true})).directories, [{directory:first, at:stamp}]);
   assert.deepEqual(await read({directory:first, matchOnly:true}), {matched:true});
 });
+
+test("Claude: the newest explicit rename in the verified prefix outranks AI titles at either end", async t => {
+  const { store, read } = claude(t);
+  const line = info => JSON.stringify({ sessionId: id, ...info });
+  const padding = line({ type: "progress", data: "x".repeat(70000) });
+  store(slug(first), [line({ cwd: first, type: "custom-title", customTitle: "Old" }), padding,
+    line({ type: "custom-title", customTitle: "Reviewed scope" }),
+    line({ type: "custom-title", customTitle: "Worker", isSidechain: true }),
+    line({ type: "custom-title", customTitle: "Foreign", sessionId: crypto.randomUUID() }),
+    padding, line({ type: "ai-title", aiTitle: "Generated" })].join("\n"));
+  for (const query of [{}, { ids: [id] }, { page: { filter: "new", query: "reviewed" } }]) {
+    const { rows } = await read({ directory: first, ...query });
+    assert.deepEqual(rows.map(item => item.title), ["Reviewed scope"]);
+  }
+});

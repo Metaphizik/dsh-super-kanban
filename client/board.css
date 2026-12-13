@@ -288,7 +288,25 @@
 .sk-stats-total{flex:none;font-variant-numeric:tabular-nums}
 .sk-auto-scan-receipt{flex:0 0 auto;max-width:100%;overflow:hidden;text-overflow:ellipsis;min-height:20px;padding:0 6px;border:0;border-radius:5px;
   background:color-mix(in srgb,var(--sk-brand-accent) 10%,var(--sk-surface));color:var(--sk-brand-accent);font:inherit;font-size:11px;cursor:pointer}
-.sk-auto-scan-receipt:focus-visible{outline-offset:-2px}
+.sk-auto-scan-receipt:focus-visible,.sk-deadline-shortcut:focus-visible{outline-offset:-2px}
+/* Keep alerts legible on light and dark host surfaces. */
+.sk-page [data-deadline="overdue"]{--sk-deadline:color-mix(in srgb,var(--sk-red) 68%,var(--sk-ink))}
+.sk-page [data-deadline="today"]{--sk-deadline:color-mix(in srgb,var(--sk-amber) 58%,var(--sk-ink))}
+.sk-page .sk-deadline-shortcut{
+  display:inline-flex;align-items:center;gap:4px;min-height:22px;min-width:0;padding:1px 5px 1px 7px;
+  color:var(--sk-deadline);background:color-mix(in srgb,var(--sk-deadline) 8%,var(--sk-surface));
+  border:0;border-radius:6px;font:inherit;font-weight:550;cursor:pointer;font-variant-numeric:tabular-nums
+}
+.sk-deadline-shortcut>span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.sk-deadline-shortcut>svg{flex:none}
+.sk-page .sk-deadline-shortcut:is(:hover,:focus-visible){background:color-mix(in srgb,var(--sk-deadline) 15%,var(--sk-surface))}
+.sk-page .sk-header-main{container-type:inline-size;container-name:sk-heading}
+@container sk-heading (max-width:159px){.sk-page .sk-deadline-shortcut{display:none}}
+.sk-card-planning time{display:inline-flex;align-items:center;gap:5px;font-variant-numeric:tabular-nums}
+.sk-card-v3 .sk-card-planning time[data-deadline],.sk-card-v3 .sk-card-time[data-deadline]{
+  color:var(--sk-deadline);font-weight:550
+}
+.sk-page .sk-schedule-group:is([data-deadline="overdue"],[data-deadline="today"]) h2{color:var(--sk-deadline)}
 .sk-header-actions{display:flex;align-items:center;gap:8px;flex:none}
 .sk-search-v3{display:flex;align-items:center;gap:6px;height:32px;padding:0 10px;border-radius:8px;border:0.5px solid var(--sk-line);background:transparent;width:200px;transition:border-color .15s,background .15s;flex:none}
 .sk-search-v3:focus-within{border-color:var(--sk-line-strong);background:color-mix(in srgb,var(--sk-ink) 3%,transparent)}
@@ -1376,6 +1394,8 @@ button.sk-pin-open::after{content:"";position:absolute;inset:0}
 .sk-btn.danger-ghost:hover:not(:disabled){border-color:color-mix(in srgb,var(--sk-red) 45%,var(--sk-line));color:var(--sk-red);background:color-mix(in srgb,var(--sk-red) 8%,transparent)}
 /* 列表分组与单步批量栏 */
 .sk-list-controls{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;margin:0 0 8px}
+.sk-list-controls .sk-due-filter{min-height:28px;cursor:pointer}
+.sk-due-filter:has(input:checked){color:var(--sk-ink);font-weight:550}
 .sk-batchbar.is-active{padding:7px 10px;border:1px solid var(--sk-line-strong);border-radius:10px;background:var(--sk-surface-2);margin:0 0 10px;gap:6px 10px}
 .sk-batch-group{display:inline-flex;align-items:center;gap:4px;flex-wrap:wrap}
 .sk-batch-label{font-size:11px;color:var(--sk-ink-3);white-space:nowrap}
@@ -1383,8 +1403,10 @@ button.sk-pin-open::after{content:"";position:absolute;inset:0}
 .sk-batchbar.is-active .sk-select{height:26px;font-size:11.5px}
 /* 日程分组行内快速排期 */
 .sk-row-due-quick{display:inline-flex;align-items:center;gap:4px;flex:none}
-.sk-row-due-quick .sk-text{font-size:11px;padding:2px 5px;border-radius:5px;border:1px solid var(--sk-line-soft)}
-.sk-row-due-quick .sk-text:hover{background:var(--sk-hover);text-decoration:none}
+.sk-row-due-quick .sk-text{color:var(--sk-ink-2);font-size:12px;min-height:28px;padding:3px 8px;border-radius:6px;border:1px solid var(--sk-line)}
+.sk-tier-narrow .sk-row-due-quick{flex-direction:column;align-items:stretch}
+.sk-tier-narrow .sk-row-due-quick .sk-text{min-height:32px}
+.sk-row-due-quick .sk-text:is(:hover,:focus-visible){background:var(--sk-hover);color:var(--sk-ink);text-decoration:none}
 /* 产出视图文件归属信息 */
 .sk-artifact-task-ref{font-size:11px;color:var(--sk-ink-3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:240px}
 /* 抽屉原位即点即改属性条、锁定标识与上下切换 */

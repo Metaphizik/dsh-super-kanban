@@ -2,7 +2,7 @@
 import { analyzeSessionRules, isCasualConversation, isSmallForAutoAi, normalizeAnalysis, pendingUserSequence } from "./analyzer-rules.mjs";
 import { clipText } from "./http.mjs";
 import { EVIDENCE_QUOTE_LIMIT } from "./store.mjs";
-import { completeTodoSeq, LOCAL_SUBTASK_LIMIT } from "./sessions.mjs";
+import { completeTodoSeq, currentTurnEnd, LOCAL_SUBTASK_LIMIT, turnOutcome } from "./sessions.mjs";
 
 export function compactTaskMeta(source, parsed) {
   const meta = { ...source.metaFromParsed(parsed), pendingUserSeq: pendingUserSequence(parsed) };
@@ -14,9 +14,8 @@ export function compactTaskMeta(source, parsed) {
 }
 
 export function mapTurnEndKind(kind) {
-  if (kind === "completed" || kind === "error") return kind;
-  if (kind === "aborted" || kind === "interrupted") return "interrupted";
-  return null;
+  if (kind == null) return null;
+  return kind === "aborted" ? "interrupted" : turnOutcome(kind);
 }
 
 export function sessionContextFromMeta(meta, parsed = null) {
@@ -40,7 +39,7 @@ export function sessionContextFromMeta(meta, parsed = null) {
     title: (parsed && parsed.title) || meta.title || "",
     isLive: parsed ? Boolean(parsed.isLive) : Boolean(meta.isLive),
     turnCount: parsed ? parsed.turnCount : meta.turnCount || 0,
-    lastTurnEnd: mapTurnEndKind(parsed ? parsed.lastTurnEnd?.kind : meta.lastTurnEnd?.kind),
+    lastTurnEnd: mapTurnEndKind(currentTurnEnd(parsed ?? meta)?.kind),
     lastActivityAt: parsed ? parsed.lastActivityAt : meta.lastActivityAt || 0,
     lastEventSeq: parsed ? parsed.lastEvent?.seq || 0 : meta.lastEventSeq || 0,
     pendingUserSeq: pending,
@@ -68,9 +67,7 @@ export function buildV2Context(source, parsed, meta, rule) {
     sessionContext: sessionContextFromMeta(meta, parsed),
     sessionGoal: parsed.goal?.text
       ? { text: parsed.goal.text, status: parsed.goal.status || "active" }
-      : meta?.goalText
-        ? { text: meta.goalText, status: meta.goalStatus || "active" }
-        : null,
+      : null,
   };
 }
 

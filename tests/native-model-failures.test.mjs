@@ -132,3 +132,17 @@ test("actual board chat endpoint blocks a changed recipient with a distinct 409 
   assert.equal((await post({ expectedRoute: route }, "en")).frames.at(-1).type, "done");
   assert.equal(calls, 1);
 });
+
+test("partial output with an unrecognized DSH terminal reason is never treated as successful", async () => {
+  for (const reason of [{ kind: "unexpected" }, {}, "stop"]) {
+    const llm = { async *stream() {
+      yield { type: "text-delta", text: privateDetail };
+      yield { type: "finish", reason, usage: { inputTokens: 3, outputTokens: 1 } };
+    } };
+    const outcome = await native.streamOnce({ llm, ...options });
+    assert.equal(outcome.ok, false);
+    assert.equal(outcome.code, "MALFORMED_RESPONSE");
+    assert.equal(outcome.usage.totalTokens, 4);
+    assert.doesNotMatch(JSON.stringify(outcome), /private fixture/);
+  }
+});

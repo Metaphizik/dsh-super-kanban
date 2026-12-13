@@ -303,6 +303,8 @@ window.__ModuleLoader__.load({
   "删除": "Delete",
   "设今天": "Today",
   "设明天": "Tomorrow",
+  "改到今天": "Move to today",
+  "改到明天": "Move to tomorrow",
   "{0} 项未完成 · {1} 项完成": "{0} open · {1} done",
   "返回全部范围": "Back to all scopes",
   "展开待处理摘要（{0}）": "Show attention summary ({0})",
@@ -641,6 +643,11 @@ window.__ModuleLoader__.load({
   "本轮待办已完成": "This turn's to-dos completed",
   "到期 {0}": "Due {0}",
   "已逾期 · {0}": "Overdue · {0}",
+  "今天到期 {0} 项": "{0} due today",
+  "只看逾期和今天到期": "Overdue and due today only",
+  "没有逾期或今天到期的任务": "Nothing overdue or due today",
+  "查看完整日程": "Show full schedule",
+  "按到期日查看任务": "View tasks by due date",
   "今天到期": "Due today",
   "待处理请求": "Pending request",
   "来源会话": "Source session",
@@ -1488,7 +1495,8 @@ window.__ModuleLoader__.load({
   "新建任务（n）": "New task (n)",
   "新建": "New",
   "搜索任务、会话或标签": "Search tasks, sessions or tags",
-  "搜索任务 / 会话 / 标签": "Search tasks / sessions / tags",
+  "搜索任务": "Search tasks",
+  "搜索任务 / 会话 / 标签": "Search tasks",
   "更多看板操作": "More board actions",
   "任务视图": "Task view",
   "按工作区筛选": "Filter by workspace",
@@ -1589,12 +1597,17 @@ window.__ModuleLoader__.load({
   "会话仍在进行中（最后一轮尚未结束）": "Session is still active (the last turn has not ended)",
   "会话没有结束标记且已多日无活动": "No session end marker and no activity for several days",
   "会话没有完整的轮次结束标记": "Session has no complete turn-end marker",
+  "最后一轮受阻，需要处理后再继续": "The last turn was blocked. Resolve the blocker to continue.",
+  "本轮达到输出上限，请核对剩余工作": "This turn hit the output limit. Check the remaining work.",
   "最后一轮以错误结束": "The last turn ended with an error",
   "最后一轮被中止且已多日无活动": "The last turn was aborted and inactive for several days",
   "最后一轮被中止": "The last turn was aborted",
   "最近回复请求用户确认或提供信息": "The latest reply requests user confirmation or information",
   "最新待办仍有 {0} 项未完成": "The latest to-do list still has {0} unfinished items",
   "DSH 会话目标已标记完成": "DSH session goal is marked complete",
+  "DSH 会话目标受阻，需要处理后再继续": "The DSH session goal is blocked and needs attention",
+  "DSH 会话目标已暂停": "The DSH session goal is paused",
+  "DSH 会话目标仍在进行中": "The DSH session goal is still active",
   "最新待办全部完成且本轮正常结束": "Latest to-dos are complete and this turn ended normally",
   "已有交付物，等待验收": "Deliverables exist and await review",
   "本轮已结束，任务完成情况待确认": "This turn ended; task completion needs confirmation",
@@ -1821,6 +1834,7 @@ window.__ModuleLoader__.load({
   "无法读取看板存储，请检查后重启 DSH": "The board data could not be loaded. Check the data and restart DSH.",
   "会话目录暂不可读，请检查 DSH 数据目录后重试": "The session directory is unavailable. Check the DSH data directory and try again.",
   " · 部分会话目录无法读取，请检查后重试": " · Some session directories could not be read. Check them and retry.",
+  " · 检测到 DSH 的 SQLite 存储，仅扫描未迁移的文件会话": " · DSH SQLite storage detected. Only file sessions without a migration marker were scanned.",
   "本次扫描没有找到可建卡的会话。": "This scan found no sessions to turn into tasks.",
   "state v{0} → v{1}（任务 {2} 个）": "state v{0} → v{1} (task {2} items)",
   "迁移失败，已备份并重建：{0}": "Migration failed; original file preserved and state rebuilt: {0}",
@@ -2174,23 +2188,30 @@ window.__ModuleLoader__.load({
       return [date.getFullYear(), date.getMonth() + 1, date.getDate()].map((part) => String(part).padStart(2, "0")).join("-");
     }
 
-    function dueLabel(task, today = localDateKey(Date.now())) {
-      if (!task.dueDate) return "";
-      if (task.status === "done" || task.archived) return t("到期 {0}", [task.dueDate]);
-      if (task.dueDate < today) return t("已逾期 · {0}", [task.dueDate]);
-      return task.dueDate === today ? t("今天到期") : t("到期 {0}", [task.dueDate]);
+    function deadlineKind(task, today) {
+      if (!task.dueDate || task.status === "done" || task.archived) return "";
+      return task.dueDate < today ? "overdue" : task.dueDate === today ? "today" : "";
     }
 
-    function taskSchedule(tasks, now) {
+    function dueLabel(task, today = localDateKey(Date.now())) {
+      if (!task.dueDate) return "";
+      const kind = deadlineKind(task, today);
+      if (kind === "overdue") return t("已逾期 · {0}", [task.dueDate]);
+      return kind === "today" ? t("今天到期") : t("到期 {0}", [task.dueDate]);
+    }
+
+    function taskSchedule(tasks, now, dueOnly = false) {
       const today = localDateKey(now);
       const boundary = new Date(now);
       boundary.setDate(boundary.getDate() + 7);
       const nextWeek = localDateKey(boundary);
-      const groups = { overdue: [], today: [], week: [], later: [], undated: [] };
+      const groups = dueOnly ? { overdue: [], today: [] } : { overdue: [], today: [], week: [], later: [], undated: [] };
       for (const task of tasks) {
         if (task.archived || task.status === "done") continue;
         const due = task.dueDate;
-        const group = !due ? "undated" : due < today ? "overdue" : due === today ? "today" : due <= nextWeek ? "week" : "later";
+        const deadline = deadlineKind(task, today);
+        if (dueOnly && !deadline) continue;
+        const group = deadline || (!due ? "undated" : due <= nextWeek ? "week" : "later");
         groups[group].push(task);
       }
       for (const list of Object.values(groups)) {
@@ -4013,7 +4034,25 @@ window.__ModuleLoader__.load({
 .sk-stats-total{flex:none;font-variant-numeric:tabular-nums}
 .sk-auto-scan-receipt{flex:0 0 auto;max-width:100%;overflow:hidden;text-overflow:ellipsis;min-height:20px;padding:0 6px;border:0;border-radius:5px;
   background:color-mix(in srgb,var(--sk-brand-accent) 10%,var(--sk-surface));color:var(--sk-brand-accent);font:inherit;font-size:11px;cursor:pointer}
-.sk-auto-scan-receipt:focus-visible{outline-offset:-2px}
+.sk-auto-scan-receipt:focus-visible,.sk-deadline-shortcut:focus-visible{outline-offset:-2px}
+/* Keep alerts legible on light and dark host surfaces. */
+.sk-page [data-deadline="overdue"]{--sk-deadline:color-mix(in srgb,var(--sk-red) 68%,var(--sk-ink))}
+.sk-page [data-deadline="today"]{--sk-deadline:color-mix(in srgb,var(--sk-amber) 58%,var(--sk-ink))}
+.sk-page .sk-deadline-shortcut{
+  display:inline-flex;align-items:center;gap:4px;min-height:22px;min-width:0;padding:1px 5px 1px 7px;
+  color:var(--sk-deadline);background:color-mix(in srgb,var(--sk-deadline) 8%,var(--sk-surface));
+  border:0;border-radius:6px;font:inherit;font-weight:550;cursor:pointer;font-variant-numeric:tabular-nums
+}
+.sk-deadline-shortcut>span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.sk-deadline-shortcut>svg{flex:none}
+.sk-page .sk-deadline-shortcut:is(:hover,:focus-visible){background:color-mix(in srgb,var(--sk-deadline) 15%,var(--sk-surface))}
+.sk-page .sk-header-main{container-type:inline-size;container-name:sk-heading}
+@container sk-heading (max-width:159px){.sk-page .sk-deadline-shortcut{display:none}}
+.sk-card-planning time{display:inline-flex;align-items:center;gap:5px;font-variant-numeric:tabular-nums}
+.sk-card-v3 .sk-card-planning time[data-deadline],.sk-card-v3 .sk-card-time[data-deadline]{
+  color:var(--sk-deadline);font-weight:550
+}
+.sk-page .sk-schedule-group:is([data-deadline="overdue"],[data-deadline="today"]) h2{color:var(--sk-deadline)}
 .sk-header-actions{display:flex;align-items:center;gap:8px;flex:none}
 .sk-search-v3{display:flex;align-items:center;gap:6px;height:32px;padding:0 10px;border-radius:8px;border:0.5px solid var(--sk-line);background:transparent;width:200px;transition:border-color .15s,background .15s;flex:none}
 .sk-search-v3:focus-within{border-color:var(--sk-line-strong);background:color-mix(in srgb,var(--sk-ink) 3%,transparent)}
@@ -5101,6 +5140,8 @@ button.sk-pin-open::after{content:"";position:absolute;inset:0}
 .sk-btn.danger-ghost:hover:not(:disabled){border-color:color-mix(in srgb,var(--sk-red) 45%,var(--sk-line));color:var(--sk-red);background:color-mix(in srgb,var(--sk-red) 8%,transparent)}
 /* 列表分组与单步批量栏 */
 .sk-list-controls{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;margin:0 0 8px}
+.sk-list-controls .sk-due-filter{min-height:28px;cursor:pointer}
+.sk-due-filter:has(input:checked){color:var(--sk-ink);font-weight:550}
 .sk-batchbar.is-active{padding:7px 10px;border:1px solid var(--sk-line-strong);border-radius:10px;background:var(--sk-surface-2);margin:0 0 10px;gap:6px 10px}
 .sk-batch-group{display:inline-flex;align-items:center;gap:4px;flex-wrap:wrap}
 .sk-batch-label{font-size:11px;color:var(--sk-ink-3);white-space:nowrap}
@@ -5108,8 +5149,10 @@ button.sk-pin-open::after{content:"";position:absolute;inset:0}
 .sk-batchbar.is-active .sk-select{height:26px;font-size:11.5px}
 /* 日程分组行内快速排期 */
 .sk-row-due-quick{display:inline-flex;align-items:center;gap:4px;flex:none}
-.sk-row-due-quick .sk-text{font-size:11px;padding:2px 5px;border-radius:5px;border:1px solid var(--sk-line-soft)}
-.sk-row-due-quick .sk-text:hover{background:var(--sk-hover);text-decoration:none}
+.sk-row-due-quick .sk-text{color:var(--sk-ink-2);font-size:12px;min-height:28px;padding:3px 8px;border-radius:6px;border:1px solid var(--sk-line)}
+.sk-tier-narrow .sk-row-due-quick{flex-direction:column;align-items:stretch}
+.sk-tier-narrow .sk-row-due-quick .sk-text{min-height:32px}
+.sk-row-due-quick .sk-text:is(:hover,:focus-visible){background:var(--sk-hover);color:var(--sk-ink);text-decoration:none}
 /* 产出视图文件归属信息 */
 .sk-artifact-task-ref{font-size:11px;color:var(--sk-ink-3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:240px}
 /* 抽屉原位即点即改属性条、锁定标识与上下切换 */
@@ -5977,6 +6020,9 @@ button.sk-pin-open::after{content:"";position:absolute;inset:0}
     }
 
     const ICONS = {
+      calendar: (p) => h(Svg, p, h("rect", { x: 3, y: 5, width: 18, height: 16, rx: 3 }), h("path", { d: "M7.5 3v4m9-4v4M3 10h18M8 15h3" })),
+      clock: (p) => h(Svg, p, h("circle", { cx: 12, cy: 12, r: 9 }), h("path", { d: "M12 7v5l3.5 2" })),
+      link: (p) => h(Svg, p, h("path", { d: "M9 15l6-6M10 7l3-3a5 5 0 0 1 7 7l-3 3M14 17l-3 3a5 5 0 0 1-7-7l3-3" })),
       bulb: (p) => h(Svg, p, h("path", { d: "M9 18h6m-5 3h4M8 14.5a6 6 0 1 1 8 0c-.7.7-1 1.2-1 2h-6c0-.8-.3-1.3-1-2Z" })),
       chat: (p) => h(Svg, p, h("path", { d: "M20 5H4a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h5l4 3.5V17h7a1 1 0 0 0 1-1V6a1 1 0 0 0-1-1z" })),
       board: (p) =>
@@ -6719,7 +6765,9 @@ button.sk-pin-open::after{content:"";position:absolute;inset:0}
       const completion = manual?.label || sessionCompletionLabel(task);
       const scope = taskScopeLabel(task, scopeContext), activity = timeValue(task.lastActivityAt);
       const supporting = Boolean(urgent || readyToAccept || firstApproval || (completion && !running));
-      const dueMeta = supporting && task.dueDate ? dueLabel(task) : "";
+      const today = task.dueDate ? localDateKey(Date.now()) : "";
+      const deadline = deadlineKind(task, today);
+      const dueMeta = supporting && task.dueDate ? dueLabel(task, today) : "";
       const reviewIssue = Boolean(urgent?.kind === "issue" && issues && !firstApproval && !readyToAccept);
       const showChecklistMetric = !done && subtasks.length > 0 && !progress?.checklist && !boundedTodoProgress(task);
       const showMetrics = priority !== "P2" || (!done && ((!reviewIssue && issues) || artifacts.length || showChecklistMetric));
@@ -6780,7 +6828,7 @@ button.sk-pin-open::after{content:"";position:absolute;inset:0}
             scope ? h("span", { className: "sk-card-ws", title: [scope, task.workspacePath].filter(Boolean).join(" · ") }, scope) : null,
             externalTools ? h(React.Fragment, null, scope ? h("span", { className: "sk-card-ws-sep", "aria-hidden": true }, "·") : null, h("span", { className: "sk-source-label", title: externalTools }, externalTools)) : null,
             (dueMeta || activity) && (scope || externalTools) ? h("span", { className: "sk-card-ws-sep", "aria-hidden": true }, "·") : null,
-            dueMeta ? h("span", { className: "sk-card-time", title: task.dueDate }, dueMeta)
+            dueMeta ? h("span", { className: "sk-card-time", "data-deadline": deadline || undefined, title: task.dueDate }, dueMeta)
               : activity ? h("span", { className: "sk-card-time" }, relTime(activity)) : null),
           h(
             "span",
@@ -6852,7 +6900,8 @@ button.sk-pin-open::after{content:"";position:absolute;inset:0}
               : (running || task.dueDate)
                 ? h("div", { className: "sk-card-planning" },
                     running && h("span", { className: cx("sk-run-label", task.sessionContext?.estimated && "is-estimated") }, running),
-                    task.dueDate && h("span", { title: task.dueDate }, dueLabel(task)))
+                    task.dueDate && h("time", { dateTime: task.dueDate, title: task.dueDate, "data-deadline": deadline || undefined },
+                      h(Icon, { name: deadline === "overdue" ? "clock" : "calendar", size: 13 }), dueLabel(task, today)))
                 : summary
                   ? h("div", { className: "sk-card-summary", title: summary }, summary)
                   : null),
@@ -11408,7 +11457,7 @@ button.sk-pin-open::after{content:"";position:absolute;inset:0}
       if (preset === "open") matches = tasks.filter((task) => !task.archived && task.status !== "done");
       if (preset === "casual") matches = tasks.filter((task) => task.casualConversation);
       if (mode === "schedule") {
-        const schedule = taskSchedule(matches, now);
+        const schedule = taskSchedule(matches, now, preset === "due");
         return { rows: Object.values(schedule).flat(), schedule };
       }
       const sorted = matches.slice().sort(compareTasks);
@@ -11556,6 +11605,9 @@ button.sk-pin-open::after{content:"";position:absolute;inset:0}
           onChange: (event) => togglePreset("review", event.target.checked) }), t("仅显示待确认（{0}）", [reviewCount])) : null;
       const openFilter = preset === "open" ? h("label", { className: "sk-inline-actions" },
         h("input", { type: "checkbox", checked: true, onChange: () => togglePreset("open", false) }), t("仅显示未完成")) : null;
+      const dueFilter = effectiveMode === "schedule" ? h("label", { className: "sk-inline-actions sk-due-filter" },
+        h("input", { type: "checkbox", checked: preset === "due", disabled: busy,
+          onChange: event => togglePreset("due", event.target.checked) }), t("只看逾期和今天到期")) : null;
       const choices = new Map(checked.map(choice => [choice.id, choice]));
       const selected = choices.size ? sorted.filter(task => sameTaskChoice(choices.get(task.id), task)) : [];
       const active = selected.map((task) => task.id), checkedIds = new Set(active);
@@ -11641,11 +11693,39 @@ button.sk-pin-open::after{content:"";position:absolute;inset:0}
         }
       };
 
+      // Moving across date groups remounts the row. Restore lost keyboard
+      // focus only in this view and never steal it from an intervening action.
+      const dateFocus = React.useRef(null);
+      React.useLayoutEffect(() => {
+        const pending = dateFocus.current;
+        if (!pending) return;
+        const root = scroller.current;
+        if (!root || pending.scope !== scope || pending.page !== window.page) {
+          dateFocus.current = null;
+          return;
+        }
+        if (pending.trigger.isConnected) return;
+        dateFocus.current = null;
+        if (root.ownerDocument.activeElement !== root.ownerDocument.body) return;
+        if (!sorted.some(task => sameTaskChoice(pending.choice, task) && task.dueDate === pending.date)) {
+          // Moving to tomorrow can remove the final result from the due filter.
+          if (preset === "due" && tasks.some(task => sameTaskChoice(pending.choice, task) && task.dueDate === pending.date))
+            root.querySelector(".sk-due-filter input")?.focus();
+          return;
+        }
+        const moved = Array.from(root.querySelectorAll("[data-sk-date-row]")).find(node => node.dataset.skDateRow === pending.choice.id);
+        (moved || root.querySelector(".sk-task-row-main"))?.focus();
+      }, [scope, sorted, window.page, tasks, preset]);
       // Resolve local calendar days on activation: an open board can cross midnight or a DST change.
-      const setRelativeDueDate = (id, offset) => {
+      const setRelativeDueDate = async (task, offset, trigger) => {
         const date = new Date(Date.now());
         date.setDate(date.getDate() + offset);
-        onSetDueDate(id, localDateKey(date));
+        const due = localDateKey(date);
+        const pending = trigger && trigger.ownerDocument.activeElement === trigger
+          ? { scope, page: window.page, choice: taskChoice(task), date: due, trigger } : null;
+        dateFocus.current = pending;
+        const saved = await onSetDueDate(task.id, due);
+        if (!saved && dateFocus.current === pending) dateFocus.current = null;
       };
 
       const listHeaderBar = isListMode ? h("div", { className: "sk-list-controls" },
@@ -11655,10 +11735,15 @@ button.sk-pin-open::after{content:"";position:absolute;inset:0}
             label: t("列表分组"),
             value: listGroup,
             segmented: true,
-            onChange: (next) => { setChecked([]); setDeleteReview(null); onListGroup(next); },
+            onChange: (next) => {
+              setChecked([]); setDeleteReview(null);
+              if (preset === "due" && next !== "schedule") onPreset("");
+              onListGroup(next);
+            },
             options: Object.entries(LIST_GROUP_LABELS).map(([value, label]) => ({ value, label })),
           })) : null,
         h("div", { className: "sk-batchbar", style: { margin: 0 } },
+          dueFilter,
           reviewFilter,
           openFilter,
           casualFilter,
@@ -11792,15 +11877,19 @@ button.sk-pin-open::after{content:"";position:absolute;inset:0}
             disabled: busy || (active.length >= 200 && !checkedIds.has(task.id)),
             onChange: (event) => toggleRowCheck(task, event.target.checked, Boolean(event.nativeEvent?.shiftKey || event.shiftKey)),
           }) : null,
-          h("button", { className: "sk-task-row-main", type: "button", "aria-haspopup": "dialog", onClick: () => onOpen(task.id) },
+          h("button", { className: "sk-task-row-main", type: "button", "data-sk-date-row": effectiveMode === "schedule" ? task.id : undefined,
+            "aria-haspopup": "dialog", onClick: () => onOpen(task.id) },
             h("span", { className: "sk-task-row-title" }, h("span", { className: cx("sk-dot", "is-" + statusOf(task)) }), task.title),
             summary ? h("span", { className: "sk-task-row-summary" }, summary) : null,
             h("span", { className: "sk-task-row-meta" },
               running ? h("span", { className: cx("sk-run-label", task.sessionContext?.estimated && "is-estimated") }, running) : null,
               rowMeta.filter(Boolean).join(" · "))),
-          allowQuickDate && onSetDueDate && !task.dueDate && statusOf(task) !== "done" ? h("span", { className: "sk-row-due-quick" },
-            h("button", { type: "button", className: "sk-text", onClick: () => setRelativeDueDate(task.id, 0) }, t("设今天")),
-            h("button", { type: "button", className: "sk-text", onClick: () => setRelativeDueDate(task.id, 1) }, t("设明天"))) : null,
+          allowQuickDate && onSetDueDate && !task.archived && statusOf(task) !== "done" ? h("span", {
+            className: "sk-row-due-quick", role: "group", "aria-label": task.title },
+            h("button", { type: "button", className: "sk-text", onClick: event => setRelativeDueDate(task, 0, event?.currentTarget) },
+              task.dueDate ? t("改到今天") : t("设今天")),
+            h("button", { type: "button", className: "sk-text", onClick: event => setRelativeDueDate(task, 1, event?.currentTarget) },
+              task.dueDate ? t("改到明天") : t("设明天"))) : null,
           taskActions.button(task),
           actions.length ? h("div", { className: "sk-attention-actions" },
             actions.map(([key, label, invoke], index) => h("button", {
@@ -11814,17 +11903,20 @@ button.sk-pin-open::after{content:"";position:absolute;inset:0}
 
       if (effectiveMode === "schedule") {
         const schedules = h(NativeSchedules, { openSession });
-        if (!groups.length) return h("div", { className: "sk-collection" }, listHeaderBar, schedules,
-          h(TaskEmptyState, { title: tasks.length ? t("当前范围没有未完成的任务") : emptyText, help: !tasks.length ? emptyHelp : null,
-            onAction: !tasks.length ? onClear : null, label: clearLabel }));
+        if (!groups.length) return h("div", { ref: scroller, className: "sk-collection" }, listHeaderBar, schedules,
+          h(TaskEmptyState, { title: preset === "due" ? t("没有逾期或今天到期的任务") :
+            preset === "review" ? t("当前范围没有待确认任务") : preset === "casual" ? t("当前范围没有闲聊任务") :
+            tasks.length ? t("当前范围没有未完成的任务") : emptyText, help: !tasks.length ? emptyHelp : null,
+            onAction: preset === "due" ? () => togglePreset("due", false) : !tasks.length ? onClear : null,
+            label: preset === "due" ? t("查看完整日程") : clearLabel }));
         return h("div", { ref: scroller, className: "sk-collection", "aria-label": t("任务日程") }, listHeaderBar, schedules, pager,
           window.sections.map(({ key, title, items, visible, open }) => {
-            const rows = open ? h("ul", { className: "sk-task-list" }, visible.map((task) => row(task, 0, { allowQuickDate: key === "undated" }))) : null;
+            const rows = open ? h("ul", { className: "sk-task-list" }, visible.map((task) => row(task, 0, { allowQuickDate: key === "undated" || key === "overdue" }))) : null;
             return key === "undated"
               ? h("details", { key, className: "sk-workspace-group", open,
                   onToggle: (event) => { if (event.currentTarget.open !== open) setDisclosure("schedule:undated", event.currentTarget.open); } },
                 h("summary", null, title, h("span", null, items.length)), rows)
-              : h("section", { key, className: "sk-schedule-group" }, h("h2", null, title, h("span", null, items.length)), rows);
+              : h("section", { key, className: "sk-schedule-group", "data-deadline": key }, h("h2", null, title, h("span", null, items.length)), rows);
           }));
       }
 
@@ -16360,6 +16452,7 @@ button.sk-pin-open::after{content:"";position:absolute;inset:0}
           await command("task.update", { id, patch: { dueDate }, ...(current?.updatedAt ? { expectedUpdatedAt: current.updatedAt } : {}) });
           pushToast(t("到期日已设为 {0}", [dueDate]), "info");
           await reload(true);
+          return true;
         } catch (cause) {
           pushToast(t("更新失败：") + cause.message, "error");
           if (cause.status === 409) await reload(true);
@@ -16487,7 +16580,7 @@ button.sk-pin-open::after{content:"";position:absolute;inset:0}
       }
 
       const scopedStats = taskView;
-      const summaryTasks = mode === "schedule" ? visible.filter((task) => !task.archived && task.status !== "done") : visible;
+      const summaryTasks = collection?.rows ?? visible;
       const scanLastAt = Date.parse(scan.finishedAt || settings.lastScanAt || "") || null;
       // Host 的 scan.message 已是完整结论（含 AI 调用 / 跳过 / 合并等信息），客户端不再拼接。
       const scanOutcomeText =
@@ -16556,9 +16649,27 @@ button.sk-pin-open::after{content:"";position:absolute;inset:0}
         (retryOutcome || (outcome.state === "done" && (outcome.first || outcome.mode === "full" || recentResult)));
       const showAutomaticRefresh = scanResultVisible && automaticReceipt && outcome.startedAt && outcome.resultKind;
       const viewScanTasks = () => setScanDetailsAt(outcome.startedAt);
+      const deadlineCounts = { overdue: 0, today: 0 };
+      if (surface === "page" && mode === "board" && !showAutomaticRefresh) {
+        const today = localDateKey(nowTick);
+        for (const task of visible) {
+          const kind = deadlineKind(task, today);
+          if (kind) deadlineCounts[kind]++;
+        }
+      }
+      const dueShortcut = deadlineCounts.overdue ? t("{0} 项逾期", [deadlineCounts.overdue])
+        : deadlineCounts.today ? t("今天到期 {0} 项", [deadlineCounts.today]) : "";
       const statsLine = h("p", { className: "sk-stats-v3", title: scopedStats && summaryTasks.length !== tasks.length
         ? t("筛选范围内 {0} 项，共 {1} 项", [summaryTasks.length, tasks.length]) : undefined },
         h("span", { className: "sk-stats-total" }, totalLabel),
+        dueShortcut ? h("button", { type: "button", className: "sk-deadline-shortcut",
+          "data-deadline": deadlineCounts.overdue ? "overdue" : "today",
+          "aria-label": dueShortcut + " · " + t("按到期日查看任务"), "data-sk-tip": t("按到期日查看任务"),
+          onClick: () => {
+            // Keep the exact project, date range, tool filters and search query.
+            setListPreset("due"); setListGroup("schedule"); setMode("list");
+            requestAnimationFrame(() => rootRef.current?.querySelector('.sk-list-controls .sk-pill[aria-pressed="true"]')?.focus({ preventScroll: true }));
+          } }, h(Icon, { name: "calendar", size: 13 }), h("span", null, dueShortcut), h(Icon, { name: "chevron", size: 11 })) : null,
         showAutomaticRefresh ? h("button", { type: "button", className: "sk-auto-scan-receipt", onClick: viewScanTasks,
           "data-tone":quietAiIssue ? "warn" : undefined,
           title: quietAiIssue ? outcome.message : t("新增 {0} · 更新 {1}", [outcome.newTasks || 0, outcome.updatedTasks || 0]),
@@ -16608,7 +16719,8 @@ button.sk-pin-open::after{content:"";position:absolute;inset:0}
       const searchField = h("div", { className: "sk-search-v3" },
         h(Icon, { name: "search", size: 14 }),
         h("input", { ref: searchRef, "aria-keyshortcuts": "/", "aria-label": t("搜索任务、会话或标签"), value: filters.query,
-          placeholder: t("搜索任务 / 会话 / 标签"),
+          title: t("搜索任务、会话或标签"),
+          placeholder: tightHeader || compactHeader ? t("搜索任务") : t("搜索任务 / 会话 / 标签"),
           onKeyDown: (event) => {
             if (isNarrow && event.key === "Enter" && !isComposingKey(event)) closeFilters();
           }, onChange: (event) => setFilters((value) => ({ ...value, query: event.target.value })) }),
@@ -17353,18 +17465,33 @@ button.sk-pin-open::after{content:"";position:absolute;inset:0}
       });
       // Desktop file RPCs and the right-sidebar plugin are optional. A Cordis
       // child, not the whole board, follows their service appearance/removal.
-      let fileScope = null;
       const fileListeners = new Set();
       const filesChanged = () => { for (const listener of fileListeners) listener(); };
-      ctx.inject?.(["remote", "remote.session", "remote.workspaceFiles"], (scope) => {
-        fileScope = scope;
-        filesChanged();
-        scope.effect(() => () => {
-          if (fileScope !== scope) return;
-          fileScope = null;
+      // Subscribe to actual Cordis namespaces. A Remote proxy may synthesize a
+      // function for an unknown method, so property probing alone is insufficient.
+      const fileRoutes = new Map();
+      const activeFiles = () => lifetime.active && (fileRoutes.get("desktopFiles") || fileRoutes.get("session"));
+      for (const namespace of ["desktopFiles", "session"]) {
+        ctx.inject?.(["remote", "remote." + namespace, "remote.workspaceFiles"], (scope) => {
+          const route = { scope, namespace };
+          fileRoutes.set(namespace, route);
           filesChanged();
-        }, "super-kanban: optional desktop files");
-      });
+          scope.effect(() => () => {
+            if (fileRoutes.get(namespace) !== route) return;
+            fileRoutes.delete(namespace);
+            filesChanged();
+          }, "super-kanban: optional desktop files");
+        });
+      }
+      function nativeFiles() {
+        const route = activeFiles();
+        if (!route) return null;
+        const remote = route.scope.get("remote");
+        const api = remote?.[route.namespace];
+        const [check, open] = route.namespace === "desktopFiles" ? ["canOpen", "open"] : ["canOpenWorkspacePath", "openWorkspacePath"];
+        if (typeof api?.[check] !== "function" || typeof api[open] !== "function") return null;
+        return { route, files: remote.workspaceFiles, check: () => api[check](), open: (request, signal) => api[open](request, signal) };
+      }
       // Native DSH archives are global to the host profile, separate from card
       // archives. Never infer them from a card, a filtered session list or a disk file.
       const changingArchive = new Set();
@@ -17819,10 +17946,10 @@ button.sk-pin-open::after{content:"";position:absolute;inset:0}
         },
         async canOpenNativeFile() {
           try {
-            const session = fileScope?.get("remote")?.session;
-            if (typeof session?.openWorkspacePath !== "function") return false;
-            const result = await session.canOpenWorkspacePath();
-            return result?.ok === true && result.value === true;
+            const handled = nativeFiles();
+            if (!handled) return false;
+            const result = await handled.check();
+            return handled.route === activeFiles() && result?.ok === true && result.value === true;
           } catch {
             return false;
           }
@@ -17830,19 +17957,19 @@ button.sk-pin-open::after{content:"";position:absolute;inset:0}
         async openNativeFile(path, action, sessionId) {
           if (!path || !["open", "reveal"].includes(action)) return false;
           try {
-            const remote = fileScope?.get("remote");
-            if (!remote || (sessionId && typeof remote.workspaceFiles?.stat !== "function")) return false;
+            const handled = nativeFiles();
+            if (!handled || (sessionId && typeof handled.files?.stat !== "function")) return false;
             const signal = AbortSignal.timeout(10_000);
             // DSH requires the canonical Host path. Resolve symlink aliases using the exact source Session.
             let resolved = path;
-            if (sessionId && typeof remote?.workspaceFiles?.stat === "function") {
-              const file = await remote.workspaceFiles.stat(sessionId, path, signal);
+            if (sessionId) {
+              const file = await handled.files.stat(sessionId, path, signal);
               if (!file?.ok) return false;
               resolved = file.value?.absolutePath;
             }
-            if (!isHostAbsolutePath(resolved)) return false;
+            if (!isHostAbsolutePath(resolved) || handled.route !== activeFiles() || signal.aborted) return false;
             const request = action === "reveal" ? { path: resolved, action } : { path: resolved };
-            const result = await remote?.session?.openWorkspacePath(request, signal);
+            const result = await handled.open(request, signal);
             return result?.ok === true && result.value?.opened === true;
           } catch {
             return false;

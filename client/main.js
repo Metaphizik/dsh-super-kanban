@@ -104,23 +104,30 @@ window.__ModuleLoader__.load({
       return [date.getFullYear(), date.getMonth() + 1, date.getDate()].map((part) => String(part).padStart(2, "0")).join("-");
     }
 
-    function dueLabel(task, today = localDateKey(Date.now())) {
-      if (!task.dueDate) return "";
-      if (task.status === "done" || task.archived) return t("到期 {0}", [task.dueDate]);
-      if (task.dueDate < today) return t("已逾期 · {0}", [task.dueDate]);
-      return task.dueDate === today ? t("今天到期") : t("到期 {0}", [task.dueDate]);
+    function deadlineKind(task, today) {
+      if (!task.dueDate || task.status === "done" || task.archived) return "";
+      return task.dueDate < today ? "overdue" : task.dueDate === today ? "today" : "";
     }
 
-    function taskSchedule(tasks, now) {
+    function dueLabel(task, today = localDateKey(Date.now())) {
+      if (!task.dueDate) return "";
+      const kind = deadlineKind(task, today);
+      if (kind === "overdue") return t("已逾期 · {0}", [task.dueDate]);
+      return kind === "today" ? t("今天到期") : t("到期 {0}", [task.dueDate]);
+    }
+
+    function taskSchedule(tasks, now, dueOnly = false) {
       const today = localDateKey(now);
       const boundary = new Date(now);
       boundary.setDate(boundary.getDate() + 7);
       const nextWeek = localDateKey(boundary);
-      const groups = { overdue: [], today: [], week: [], later: [], undated: [] };
+      const groups = dueOnly ? { overdue: [], today: [] } : { overdue: [], today: [], week: [], later: [], undated: [] };
       for (const task of tasks) {
         if (task.archived || task.status === "done") continue;
         const due = task.dueDate;
-        const group = !due ? "undated" : due < today ? "overdue" : due === today ? "today" : due <= nextWeek ? "week" : "later";
+        const deadline = deadlineKind(task, today);
+        if (dueOnly && !deadline) continue;
+        const group = deadline || (!due ? "undated" : due <= nextWeek ? "week" : "later");
         groups[group].push(task);
       }
       for (const list of Object.values(groups)) {

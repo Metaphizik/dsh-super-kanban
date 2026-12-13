@@ -1,4 +1,5 @@
 import { createRequire } from "node:module";
+import { verifyDeadlineShortcut } from "./deadlines.mjs";
 import { startFixture } from "./fixture.mjs";
 import { verifyHostFirstBoardUnmount } from "./board-refresh-unload.mjs";
 import { verifyBoard, verifyFirstUse } from "./workflows.mjs";
@@ -116,6 +117,7 @@ try {
   });
   if (engine === chromium) {
     for (const language of ["zh", "en"]) {
+      await run({ extraTasks: 2, overdueTasks: true }, (page, _url, fixture) => verifyDeadlineShortcut(page, fixture, language));
       const overview = projectOverviewCase(language); await run(overview.options, overview.verify);
       await run({extraTasks:1}, (page,url) => verifyPaneOverlays(page,url,language));
     }

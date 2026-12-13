@@ -50,7 +50,7 @@ DSH 当前**没有内置的公共插件商店**。它的插件分发有四种官
 
 ### 方式 B：npm 包名
 
-DSH → 插件 → 添加插件 → 输入包名：`dsh-super-kanban`（安装 npm latest），或写**精确版本**（如 `dsh-super-kanban@0.12.4`，升级时推荐）→ 安装 → 启用 → 刷新。
+DSH → 插件 → 添加插件 → 输入包名：`dsh-super-kanban`（安装 npm latest），或写**精确版本**（如 `dsh-super-kanban@0.12.5`，升级时推荐）→ 安装 → 启用 → 刷新。
 
 ### 方式 C：Git 仓库
 
@@ -75,7 +75,7 @@ DSH → 插件 → 添加插件 → 输入包名：`dsh-super-kanban`（安装 n
 注意：
 
 - 插件页安装 npm/市场来源会用 `pnpm add --save-exact`，把**精确版本**写入 profile 依赖；所以升级需要重新安装目标版本，而不是只点一下刷新。
-- 手动使用范围依赖时，`^0.11.0` 只解析 0.11.x。升级到 0.12.4 时，在版本列表选择该版本，或输入 `dsh-super-kanban@0.12.4`。
+- 手动使用范围依赖时，`^0.11.0` 只解析 0.11.x。升级到 0.12.5 时，在版本列表选择该版本，或输入 `dsh-super-kanban@0.12.5`。
 - 维护者在发版推送前提交 `docs/index.json`，GitHub Pages 随主分支部署。等待索引部署完成后，刷新发现页即可看到新版本。
 
 更完整的用户升级/验证/回滚步骤见 [INSTALL.md](INSTALL.md#3-更新插件升级)。
@@ -135,7 +135,7 @@ DSH → 插件 → 添加插件 → 输入包名：`dsh-super-kanban`（安装 n
 2. 运行 npm run release。辅助脚本生成索引，指向已提交的版本代码，并执行仓库检查。
 3. 提交生成的 docs/index.json 与 docs/icon.svg，打版本 tag。一次推送 main 和本次 tag。
 4. 发布工作流检查 tag、包版本和索引指向；同一 tag 的 Linux/Windows Node 与 Chromium 流程通过后才发布 npm。工作流匿名下载该精确版本并验证包内容，再从 CHANGELOG 创建 GitHub Release。Windows 单元测试与 Chromium 工作流并不等同于真实 Windows 桌面人工验收。
-5. 核对 Release、npm 精确版本和公开市场索引。工作流保留最近三个 Release 页面，历史版本 tag 继续保留。
+5. 核对 Release、npm 精确版本和公开市场索引。默认保留历史 Release 页面。仅当仓库变量 `PRUNE_OLD_RELEASE_PAGES` 设为 `true` 时，工作流才清理到最近三个页面，保留历史标签。
 
 ```bash
 npm run release
@@ -155,7 +155,7 @@ npm view "dsh-super-kanban@$release_version" version
 
 索引可以指向 tag 之前的版本代码提交。对当前发布版本，工作流先核对安装位置：Git 来源必须是包清单所指仓库的根目录，npm 来源必须使用公开 npm registry。再检查 Git 提交属于 tag 的历史，且包清单、声明的分发文件、两份 README、许可证及市场图标在两棵 Git 树中一致。CI 与发版共用 `scripts/check-package.mjs` 核对 npm 实际打包清单；意外纳入根目录文件也会失败。索引自身可在后续提交更新，但不能让相同版本的市场插件与 npm 运行代码分叉。已收录版本的来源、提交、发布时间、DSH 范围不随重跑改变；若要换源码或改变支持范围，升插件版本，追加一条新记录。
 
-0.12.4 使用 `>=0.2.1-rc.5 <0.3.0-0`，排除 DSH 0.3 的预发布版。旧版索引仍保留发布时声明的范围。
+0.12.4 使用 `>=0.2.1-rc.5 <0.3.0-0`，排除 DSH 0.3 的预发布版。0.12.5 单独增加对 DSH 0.3.0-rc.1 的支持，不自动放行其他预发布版。旧版索引仍保留发布时声明的范围。
 
 **恢复索引**：如果文件不能读取、JSON 损坏、格式未知，或它还包含别的插件，生成器会停止。不要删除它再生成，否则会丢失历史；先保留故障文件。从可信的最新发布提交核对完整版本列表及其固定 SHA，恢复仅损坏的记录（或经核实完整的最后一份索引），保留之后的有效条目，然后运行 `node scripts/build-market-index.mjs --check`。恢复原有事实与重新发布不同：不要用新提交替换旧版的固定 SHA。
 

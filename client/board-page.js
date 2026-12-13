@@ -1046,6 +1046,7 @@ function BoardPage(props) {
       await command("task.update", { id, patch: { dueDate }, ...(current?.updatedAt ? { expectedUpdatedAt: current.updatedAt } : {}) });
       pushToast(t("到期日已设为 {0}", [dueDate]), "info");
       await reload(true);
+      return true;
     } catch (cause) {
       pushToast(t("更新失败：") + cause.message, "error");
       if (cause.status === 409) await reload(true);
@@ -1173,7 +1174,7 @@ function BoardPage(props) {
   }
 
   const scopedStats = taskView;
-  const summaryTasks = mode === "schedule" ? visible.filter((task) => !task.archived && task.status !== "done") : visible;
+  const summaryTasks = collection?.rows ?? visible;
   const scanLastAt = Date.parse(scan.finishedAt || settings.lastScanAt || "") || null;
   // Host 的 scan.message 已是完整结论（含 AI 调用 / 跳过 / 合并等信息），客户端不再拼接。
   const scanOutcomeText =
@@ -1242,9 +1243,27 @@ function BoardPage(props) {
     (retryOutcome || (outcome.state === "done" && (outcome.first || outcome.mode === "full" || recentResult)));
   const showAutomaticRefresh = scanResultVisible && automaticReceipt && outcome.startedAt && outcome.resultKind;
   const viewScanTasks = () => setScanDetailsAt(outcome.startedAt);
+  const deadlineCounts = { overdue: 0, today: 0 };
+  if (surface === "page" && mode === "board" && !showAutomaticRefresh) {
+    const today = localDateKey(nowTick);
+    for (const task of visible) {
+      const kind = deadlineKind(task, today);
+      if (kind) deadlineCounts[kind]++;
+    }
+  }
+  const dueShortcut = deadlineCounts.overdue ? t("{0} 项逾期", [deadlineCounts.overdue])
+    : deadlineCounts.today ? t("今天到期 {0} 项", [deadlineCounts.today]) : "";
   const statsLine = h("p", { className: "sk-stats-v3", title: scopedStats && summaryTasks.length !== tasks.length
     ? t("筛选范围内 {0} 项，共 {1} 项", [summaryTasks.length, tasks.length]) : undefined },
     h("span", { className: "sk-stats-total" }, totalLabel),
+    dueShortcut ? h("button", { type: "button", className: "sk-deadline-shortcut",
+      "data-deadline": deadlineCounts.overdue ? "overdue" : "today",
+      "aria-label": dueShortcut + " · " + t("按到期日查看任务"), "data-sk-tip": t("按到期日查看任务"),
+      onClick: () => {
+        // Keep the exact project, date range, tool filters and search query.
+        setListPreset("due"); setListGroup("schedule"); setMode("list");
+        requestAnimationFrame(() => rootRef.current?.querySelector('.sk-list-controls .sk-pill[aria-pressed="true"]')?.focus({ preventScroll: true }));
+      } }, h(Icon, { name: "calendar", size: 13 }), h("span", null, dueShortcut), h(Icon, { name: "chevron", size: 11 })) : null,
     showAutomaticRefresh ? h("button", { type: "button", className: "sk-auto-scan-receipt", onClick: viewScanTasks,
       "data-tone":quietAiIssue ? "warn" : undefined,
       title: quietAiIssue ? outcome.message : t("新增 {0} · 更新 {1}", [outcome.newTasks || 0, outcome.updatedTasks || 0]),
@@ -1294,7 +1313,8 @@ function BoardPage(props) {
   const searchField = h("div", { className: "sk-search-v3" },
     h(Icon, { name: "search", size: 14 }),
     h("input", { ref: searchRef, "aria-keyshortcuts": "/", "aria-label": t("搜索任务、会话或标签"), value: filters.query,
-      placeholder: t("搜索任务 / 会话 / 标签"),
+      title: t("搜索任务、会话或标签"),
+      placeholder: tightHeader || compactHeader ? t("搜索任务") : t("搜索任务 / 会话 / 标签"),
       onKeyDown: (event) => {
         if (isNarrow && event.key === "Enter" && !isComposingKey(event)) closeFilters();
       }, onChange: (event) => setFilters((value) => ({ ...value, query: event.target.value })) }),

@@ -1,3 +1,4 @@
+import { analysisText } from "./analysis-text.mjs";
 import { t } from "./i18n.mjs";
 /**
  * Super Kanban — LLM analyzer over the DSH native model service.
@@ -209,12 +210,12 @@ function validatePayload(data, maxTasks = 3) {
 
 /** The model may summarize this session, not inspect neighbouring cards or manage links. */
 export function buildUserText(digest, boundTask, focused = false) {
-  const title = typeof boundTask?.title === "string" ? boundTask.title.trim() : "";
+  const title = typeof boundTask?.title === "string" ? analysisText(boundTask.title).trim() : "";
   const status = ["backlog","in_progress","blocked","done"].includes(boundTask?.status) ? boundTask.status : "";
   const hint = title && !boundTask.archived ? t("当前卡片（仅作参考）：{0}", [
     JSON.stringify({title: title.length > 40 ? title.slice(0,39) + "…" : title, status})]) : "";
   const instruction = hint && focused ? t("只研判这张拆分卡，保留它的标题；无法从会话判断时不要猜测。") : "";
-  return t("会话摘要：\n{0}\n\n输出 JSON。", [[digest, hint, instruction].filter(Boolean).join("\n\n")]);
+  return t("会话摘要：\n{0}\n\n输出 JSON。", [[analysisText(digest), hint, instruction].filter(Boolean).join("\n\n")]);
 }
 
 /**
@@ -299,7 +300,7 @@ export function createLlmAnalyzer({ ctx, logger, reserveUnit = () => true } = {}
       if (!validated.error) return { ok: true, ...validated.data, usage: totalUsage, model, provider };
       lastError = { code: parsed ? "schema" : "json", error: validated.error };
       correction = [
-        { role: "assistant", content: [{ type: "text", text: outcome.text.trim().slice(0, 240) }] },
+        { role: "assistant", content: [{ type: "text", text: analysisText(outcome.text).trim().slice(0, 240) }] },
         {
           role: "user",
           content: [{ type: "text", text: t("上一次输出不符合研判格式。请返回包含 tasks 数组和布尔值 ignore 的完整 JSON 对象。每项任务必须有非空 title；evidence 的 seq 必须是数字。不要输出代码块。") }],

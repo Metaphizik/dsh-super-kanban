@@ -172,6 +172,9 @@ async function collectStream({ llm, provider, model, system, messages, maxTokens
   if (finish.kind === "error") return providerFailure(finish.failure, "provider-failed");
   if (finish.kind === "max-tokens") return { ok: false, code: "truncated", message: "output truncated by maxTokens" };
   if (finish.kind === "tool-calls") return { ok: false, code: "tool-calls", message: "unexpected tool call" };
+  // Partial text from a new/unknown terminal reason must never become a
+  // successful verdict, a reusable chat turn or a replacement draft.
+  if (finish.kind !== "stop") return { ok: false, code: "MALFORMED_RESPONSE" };
   if (!text.trim()) return { ok: false, code: "empty-response", message: "provider returned empty content" };
   return { ok: true, text };
 }

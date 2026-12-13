@@ -16,8 +16,10 @@ Super Kanban turns DeepSeek Harness (DSH) conversations into task cards. Use the
 
 ### Install
 
+> Board `0.12.5` supports DSH 0.2 starting at `0.2.1-rc.5` and the specific build `0.3.0-rc.1`. Scans use the default v4 file logs and report partial coverage for sessions migrated to SQLite.
+
 - **Plugin market** · In DSH, open **Plugins → Discover** and add `https://topmindspace.github.io/dsh-super-kanban/index.json`. Open **Super Kanban**, choose a version, and install it. If Discover is missing, enable the experimental plugin market using the [installation guide](https://github.com/topmindspace/dsh-super-kanban/blob/main/docs/INSTALL.md#方式-a插件市场索引推荐).
-- **npm** · Open **Plugins → Add plugin** and enter `dsh-super-kanban@0.12.4`. Replace `0.12.4` with the version you want.
+- **npm** · Open **Plugins → Add plugin** and enter `dsh-super-kanban@0.12.5`. Replace `0.12.5` with the version you want.
 - **Git or local folder** · Add the repository URL or select a local folder in the plugin page. To pin a version, check out its tag and follow the [source installation steps](https://github.com/topmindspace/dsh-super-kanban/blob/main/docs/INSTALL.md#方式-d本地目录源码脚本).
 
 Enable the plugin and reload DSH. [Verify your version, upgrade, roll back, or uninstall](https://github.com/topmindspace/dsh-super-kanban/blob/main/docs/INSTALL.md)
@@ -49,7 +51,7 @@ Enable the plugin and reload DSH. [Verify your version, upgrade, roll back, or u
 ### Plan and deliver
 
 - **Idea pad** · Select the lightbulb or press `I` on the full board or session sidebar. Press Enter to save or `Shift + Enter` for a new line. Edit, pin, complete, or turn an idea into a task with the original text in its notes.
-- **Workspace projects, timelines, and schedules** · Included workspaces appear automatically in Projects. Custom projects can organize tasks across workspaces. Review task changes, session progress, and deliveries on the timeline, and track due dates in the schedule. Switch between recent and historical activity at any time.
+- **Workspace projects, timelines, and schedules** · Included workspaces appear automatically in Projects. Custom projects can organize tasks across workspaces. Review task changes, session progress, and deliveries on the timeline, then select the deadline count in the board header to see overdue tasks and those due today. Reschedule overdue tasks directly from the list. Switch between recent and historical activity at any time.
 - **Other tool activity (source preview)** · Projects shows which tools have recent sessions in the same folder. Choose which tools to enable and see their activity directly in the project. Create a to-do in one click, link several sources to a card, or pause a tool whenever you want. Claude Code, WorkBuddy and Antigravity support is experimental. [Setup and compatibility](https://github.com/topmindspace/dsh-super-kanban/blob/main/docs/LOCAL-TOOLS.md)
 - **Manual organization and recovery** · Follow scan progress, then update statuses, archive, or restore tasks in bulk from the list. Lock fields to keep manual edits and find merge sources by task or session. Manage dependencies, recover deleted tasks, and restore backups.
 - **Evidence and human review** · See acceptance criteria, the main deliverable, and source sessions in task details. Filter deliverables by file type, preview them, copy paths, or reveal files in the file manager. The task keeps a record of acceptance.
@@ -96,7 +98,7 @@ Task and project notes stay in `~/.dsh/storages/super-kanban/` on your machine. 
 
 ## Compatibility
 
-The plugin declares DSH `>= 0.2.1-rc.5 < 0.3.0-0` and requires Node.js `>= 22.19.0`. DSH Desktop includes its own runtime. If you run the standalone `dsh web` CLI, its release may need a newer Node version; see the [installation guide](https://github.com/topmindspace/dsh-super-kanban/blob/main/docs/INSTALL.md). Tested on macOS; other desktop platforms have not been individually verified. The plugin has no third-party runtime dependencies.
+The current source (0.12.5) declares DSH `>=0.2.1-rc.5 <0.3.0-0 || 0.3.0-rc.1` and requires Node.js `>= 22.19.0`. DSH Desktop includes its own runtime. If you run the standalone `dsh web` CLI, its release may need a newer Node version; see the [installation guide](https://github.com/topmindspace/dsh-super-kanban/blob/main/docs/INSTALL.md). Tested on macOS; other desktop platforms have not been individually verified. The plugin has no third-party runtime dependencies.
 
 ## Documentation and contributing
 

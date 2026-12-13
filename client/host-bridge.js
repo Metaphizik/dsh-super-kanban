@@ -108,18 +108,33 @@ function apply(ctx) {
   });
   // Desktop file RPCs and the right-sidebar plugin are optional. A Cordis
   // child, not the whole board, follows their service appearance/removal.
-  let fileScope = null;
   const fileListeners = new Set();
   const filesChanged = () => { for (const listener of fileListeners) listener(); };
-  ctx.inject?.(["remote", "remote.session", "remote.workspaceFiles"], (scope) => {
-    fileScope = scope;
-    filesChanged();
-    scope.effect(() => () => {
-      if (fileScope !== scope) return;
-      fileScope = null;
+  // Subscribe to actual Cordis namespaces. A Remote proxy may synthesize a
+  // function for an unknown method, so property probing alone is insufficient.
+  const fileRoutes = new Map();
+  const activeFiles = () => lifetime.active && (fileRoutes.get("desktopFiles") || fileRoutes.get("session"));
+  for (const namespace of ["desktopFiles", "session"]) {
+    ctx.inject?.(["remote", "remote." + namespace, "remote.workspaceFiles"], (scope) => {
+      const route = { scope, namespace };
+      fileRoutes.set(namespace, route);
       filesChanged();
-    }, "super-kanban: optional desktop files");
-  });
+      scope.effect(() => () => {
+        if (fileRoutes.get(namespace) !== route) return;
+        fileRoutes.delete(namespace);
+        filesChanged();
+      }, "super-kanban: optional desktop files");
+    });
+  }
+  function nativeFiles() {
+    const route = activeFiles();
+    if (!route) return null;
+    const remote = route.scope.get("remote");
+    const api = remote?.[route.namespace];
+    const [check, open] = route.namespace === "desktopFiles" ? ["canOpen", "open"] : ["canOpenWorkspacePath", "openWorkspacePath"];
+    if (typeof api?.[check] !== "function" || typeof api[open] !== "function") return null;
+    return { route, files: remote.workspaceFiles, check: () => api[check](), open: (request, signal) => api[open](request, signal) };
+  }
   // Native DSH archives are global to the host profile, separate from card
   // archives. Never infer them from a card, a filtered session list or a disk file.
   const changingArchive = new Set();
@@ -574,10 +589,10 @@ function apply(ctx) {
     },
     async canOpenNativeFile() {
       try {
-        const session = fileScope?.get("remote")?.session;
-        if (typeof session?.openWorkspacePath !== "function") return false;
-        const result = await session.canOpenWorkspacePath();
-        return result?.ok === true && result.value === true;
+        const handled = nativeFiles();
+        if (!handled) return false;
+        const result = await handled.check();
+        return handled.route === activeFiles() && result?.ok === true && result.value === true;
       } catch {
         return false;
       }
@@ -585,19 +600,19 @@ function apply(ctx) {
     async openNativeFile(path, action, sessionId) {
       if (!path || !["open", "reveal"].includes(action)) return false;
       try {
-        const remote = fileScope?.get("remote");
-        if (!remote || (sessionId && typeof remote.workspaceFiles?.stat !== "function")) return false;
+        const handled = nativeFiles();
+        if (!handled || (sessionId && typeof handled.files?.stat !== "function")) return false;
         const signal = AbortSignal.timeout(10_000);
         // DSH requires the canonical Host path. Resolve symlink aliases using the exact source Session.
         let resolved = path;
-        if (sessionId && typeof remote?.workspaceFiles?.stat === "function") {
-          const file = await remote.workspaceFiles.stat(sessionId, path, signal);
+        if (sessionId) {
+          const file = await handled.files.stat(sessionId, path, signal);
           if (!file?.ok) return false;
           resolved = file.value?.absolutePath;
         }
-        if (!isHostAbsolutePath(resolved)) return false;
+        if (!isHostAbsolutePath(resolved) || handled.route !== activeFiles() || signal.aborted) return false;
         const request = action === "reveal" ? { path: resolved, action } : { path: resolved };
-        const result = await remote?.session?.openWorkspacePath(request, signal);
+        const result = await handled.open(request, signal);
         return result?.ok === true && result.value?.opened === true;
       } catch {
         return false;

@@ -1,3 +1,5 @@
+import { analysisText } from "./analysis-text.mjs";
+import { changedGoal, projectedGoal } from "./session-goal.mjs";
 import { currentLanguage, t } from "./i18n.mjs";
 /**
  * Super Kanban — session source.
@@ -25,6 +27,21 @@ import crypto from "node:crypto";
 
 const ZSTD_MAGIC = Buffer.from([0x28, 0xb5, 0x2f, 0xfd]);
 export const SESSION_FILE_NAME = "session.v4.jsonl.zstd";
+export const NATIVE_IDENTITY_REV = 2;
+
+// Keep the historical end for timelines and pending owner requests. It cannot
+// certify work started later, even after a writer lock has expired.
+export function currentTurnEnd(session) {
+  return session?.hasOpenTurn ? null : session?.lastTurnEnd ?? null;
+}
+
+// Keep evidence labels precise but expose the board's stable review outcomes.
+// An incomplete or future terminal reason is never proof of a successful turn.
+export function turnOutcome(kind) {
+  if (kind === "completed" || kind === "aborted") return kind;
+  if (kind === "blocked" || kind === "error") return "error";
+  return "interrupted";
+}
 export const RECENT_WRITE_MS = 15 * 60_000;
 const MAX_LINEAGE_DEPTH = 8;
 const PROJCACHE_DIR = ["storages", "session_projcache", "sessions"];
@@ -39,6 +56,23 @@ const MAX_COMPRESSED_SESSION_BYTES = 64 * 1024 * 1024;
 const MAX_DECODED_SESSION_BYTES = 128 * 1024 * 1024;
 /** Injected user-role events that are useful context but not human requests. */
 const ASYNC_SIGNAL_KINDS = new Set(["agent-message", "subagent-settled", "tool-jobs", "model-selection"]);
+
+// DSH v4 uses parentSession both for delegation and for conversation
+// ancestry. Only delegation belongs in the board's parent/child index.
+function sessionLineage(header, meta, events) {
+  const parent = typeof header.parentSession === "string" && header.parentSession || null;
+  const userBranch = header.origin === "side" || header.origin === "rewind" ||
+    (header.origin === undefined && header.isSeeded === true && header.delegationDepth === 0);
+  const parentSession = userBranch ? meta.parentSession || null : parent || meta.parentSession || null;
+  const delegationDepth = Math.max(Number.isSafeInteger(header.delegationDepth) ? header.delegationDepth : 0,
+    parentSession || header.origin === "subagent" ? 1 : 0, meta.delegationDepth || 0);
+  // Rewinds replace the old conversation and retain its history. Other forks
+  // copy a prefix (possibly containing older markers) which is not new work.
+  // A partial first write without its marker has no attributable evidence yet.
+  const fork = header.isSeeded === true && header.origin !== "rewind";
+  const boundary = fork ? events.findLastIndex(event => event.type === "session/end-seed" && event.data?.inherited === true) : -1;
+  return { parentSession, delegationDepth, fork, start: fork && boundary < 0 ? events.length : Math.max(0, boundary) };
+}
 
 /**
  * A plugin-owned maintenance session writes its task as an ordinary `user/message`
@@ -720,7 +754,7 @@ export function buildDigest(
   const budget = Math.max(0, Math.min(DIGEST_MAX_BYTES, Number.isFinite(maxBytes) ? Math.floor(maxBytes) : DIGEST_MAX_BYTES));
   let used = 0;
   const add = (label, value, maxItemChars = 240, sectionBytes = budget) => {
-    const text = String(value || "").replace(/\s+/g, " ").trim().toWellFormed();
+    const text = analysisText(String(value || "").slice(0, 4096)).replace(/\s+/g, " ").trim().toWellFormed();
     if (!text) return;
     const bytes = Math.min(sectionBytes, budget - used) - Buffer.byteLength(label) - (pieces.length ? 1 : 0);
     if (bytes < 4) return;
@@ -743,7 +777,8 @@ export function buildDigest(
     pieces.push(line);
   };
 
-  const endKind = parsed.lastTurnEnd?.kind || "none";
+  const end = currentTurnEnd(parsed);
+  const endKind = end?.kind || "none";
   const users = parsed.users || [];
   const firstUser = users.find(digestOwnerText);
   const latestUser = users.findLast(digestOwnerText);
@@ -752,10 +787,10 @@ export function buildDigest(
   // from a text-only model request.
   const latestIntent = users.findLast((m) => m.images || digestOwnerText(m));
   const latestIntentSeq = latestIntent?.seq || 0;
-  const goal = parsed.goal?.text ? t(" | 目标:{0}", [clip(parsed.goal.text, 45)]) : "";
-  const endSeq = parsed.lastTurnEnd?.seq;
+  const goal = parsed.goal?.text ? t(" | 目标:{0}", [clip(analysisText(parsed.goal.text), 45)]) : "";
+  const endSeq = end?.seq;
   const header = t("会话:{0} | 工作区:{1} | live:{2} | turns:{3} | end:{4}{5}",
-    [clip(parsed.title, 32), clip(workspaceTitle || "?", 20), parsed.isLive ? 1 : 0, parsed.turnCount || 0,
+    [clip(analysisText(parsed.title), 32), clip(analysisText(workspaceTitle || "?"), 20), parsed.isLive ? 1 : 0, parsed.turnCount || 0,
     endKind + (Number.isSafeInteger(endSeq) ? `[${endSeq}]` : "") + (parsed.goal?.status === "done" ? " | goal:done" : ""), goal]);
   add("", header, 240, 340);
   if (latestIntent?.images && latestIntent !== latestUser) add("", `OWNER_IMAGE[${latestIntentSeq}] not included`);
@@ -778,7 +813,7 @@ export function buildDigest(
     const fresh = lastTodo.seq > Math.max(startSeq, latestIntentSeq);
     const done = lastTodo.todos.filter((todo) => todo.status === "completed").length;
     add(t("待办:"), `[${lastTodo.seq}] ${fresh ? "current" : "older"} ${lastTodo.incomplete ? "partial" : `${done}/${lastTodo.todos.length}`} ` +
-      lastTodo.todos.slice(0, 6).map((todo) => `${mark(todo.status)}${clip(todo.content, 24)}`).join(" "), 250, 290);
+      lastTodo.todos.slice(0, 6).map((todo) => `${mark(todo.status)}${clip(analysisText(todo.content), 24)}`).join(" "), 250, 290);
   }
   const brief = toolBrief(parsed, { baselineSeq, workspacePath: parsed.session?.cwd });
   const deliverableNames = [];
@@ -813,6 +848,10 @@ export function createSessionSource({ dshHome, parsedCacheLimit = PARSED_CACHE_L
   if (!dshHome) throw new Error("createSessionSource requires dshHome");
   const home = dshHome;
   const sessionsRoot = path.join(home, "sessions");
+  // DSH imports a legacy log into SQLite without removing the original.
+  // Its per-ID routing marker invalidates that copy, including cached reads.
+  const segmentsRoot = path.join(sessionsRoot, ".segments");
+  const segmentRoute = id => crypto.createHash("sha256").update(id).digest("hex") + ".json";
   /**
    * file path -> { sigKey, actualSig, parsed }. Map iteration order is the LRU
    * order: reading an entry re-inserts it at the end, writing evicts the front.
@@ -873,24 +912,6 @@ export function createSessionSource({ dshHome, parsedCacheLimit = PARSED_CACHE_L
     return { ...registry, diagnostics };
   }
 
-  /**
-   * DSH Session Goal lives in projcache `rows.goal.val.current` and may be
-   * null. Accept string or {objective|description|text, status} shapes.
-   */
-  function parseProjcacheGoal(rows) {
-    const current = rows?.goal?.val?.current;
-    if (!current) return { text: null, status: null };
-    const text =
-      typeof current === "string"
-        ? current
-        : current.objective || current.description || current.text || current.goal || current.summary || "";
-    const clean = typeof text === "string" ? text.trim() : "";
-    if (!clean) return { text: null, status: null };
-    const rawStatus = current.status || current.state;
-    const done = rawStatus === "done" || rawStatus === "completed" || current.done === true;
-    return { text: clean, status: done ? "done" : "active" };
-  }
-
   function readProjcache(sessionId) {
     const file = path.join(home, ...PROJCACHE_DIR, `${sessionId}.json`);
     try {
@@ -919,7 +940,7 @@ export function createSessionSource({ dshHome, parsedCacheLimit = PARSED_CACHE_L
         lastPromptAt: Number(rows.sessionListMetadata?.val?.lastPromptAt) || 0,
         lastMessageTime: Number(rows.timeContext?.val?.lastMessageTime) || 0,
         children: [...children],
-        goal: parseProjcacheGoal(rows),
+        goal: projectedGoal(rows.goal?.val),
       };
     } catch {
       return null;
@@ -948,8 +969,23 @@ export function createSessionSource({ dshHome, parsedCacheLimit = PARSED_CACHE_L
       return { workspaces: registry.workspaces, sessions: [], diagnostics, complete: false, missingRoot, inaccessible: !missingRoot };
     }
 
+    const routed = new Set();
+    let segmented = false;
+    if (sessionDirs.some(entry => entry.name === ".segments")) {
+      try {
+        for (const name of fs.readdirSync(segmentsRoot)) {
+          if (/^[0-9a-f]{64}\.json$/.test(name)) routed.add(name);
+          if (name === "sessions.sqlite") segmented = true;
+        }
+        segmented ||= routed.size > 0;
+      } catch (error) {
+        if (error?.code !== "ENOENT") return { workspaces: registry.workspaces, sessions: [],
+          diagnostics, complete: false, inaccessible: true };
+      }
+    }
     const projcache = new Map();
     for (const dirEntry of sessionDirs) {
+      if (dirEntry.name === ".segments") continue;
       const dir = path.join(sessionsRoot, dirEntry.name);
       let names = [];
       try {
@@ -959,6 +995,7 @@ export function createSessionSource({ dshHome, parsedCacheLimit = PARSED_CACHE_L
         continue;
       }
       for (const entry of names) {
+        if (routed.size && routed.has(segmentRoute(entry.name))) continue;
         const sessionDir = path.join(dir, entry.name);
         const file = path.join(sessionDir, SESSION_FILE_NAME);
         let stat;
@@ -1073,7 +1110,7 @@ export function createSessionSource({ dshHome, parsedCacheLimit = PARSED_CACHE_L
         workspaceTitle: workspace?.title || null,
         workspacePath: workspace?.path || null,
         blank: cache?.blank === true,
-        goalText: cache?.goal?.text || null,
+        goalText: cache?.goal?.text ? clip(cache.goal.text, 160) : null,
         goalStatus: cache?.goal?.status || null,
         turnOutline: cache?.turnOutline || [],
         cached: false,
@@ -1098,7 +1135,7 @@ export function createSessionSource({ dshHome, parsedCacheLimit = PARSED_CACHE_L
       workspace.sessionCount = mainCounts.get(workspace.id) || 0;
     }
     workspaces.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0) || a.title.localeCompare(b.title, "zh"));
-    return { workspaces, sessions, diagnostics, childToParent: evidenceParents, complete: !inaccessible, inaccessible,
+    return { workspaces, sessions, diagnostics, childToParent: evidenceParents, complete: !inaccessible && !segmented, inaccessible, segmented,
       ...(verifyUniqueId ? { duplicateId } : {}) };
   }
 
@@ -1168,6 +1205,9 @@ export function createSessionSource({ dshHome, parsedCacheLimit = PARSED_CACHE_L
    */
   function loadParsed(meta, { complete = false } = {}) {
     const file = typeof meta?.file === "string" ? meta.file : "";
+    if (typeof meta?.id === "string" && fs.existsSync(path.join(segmentsRoot, segmentRoute(meta.id)))) {
+      throw new Error("session-migrated");
+    }
     const sigKey = typeof meta?.sigKey === "string" ? meta.sigKey : "";
     let actualSig = "";
     let metaKey = "";
@@ -1227,6 +1267,8 @@ export function createSessionSource({ dshHome, parsedCacheLimit = PARSED_CACHE_L
     // Missing IDs are valid in older logs. An explicit disagreement is not:
     // never attribute a restored or misplaced transcript to its directory name.
     if (sessionInfo.id != null && sessionInfo.id !== meta.id) throw new Error("session-identity-mismatch");
+    if (events.some(event => event.type === "session" && event !== sessionEvent)) throw new Error("session-identity-mismatch");
+    const { parentSession, delegationDepth, fork, start } = sessionLineage(sessionInfo, meta, events);
     const users = [];
     const assistants = [];
     const toolCallsById = new Map();
@@ -1252,10 +1294,13 @@ export function createSessionSource({ dshHome, parsedCacheLimit = PARSED_CACHE_L
     let assistantTexts = 0;
     let turnsSeen = 0;
     let lastSeedSeq = 0, lastWakeEnvelopeSeq = 0;
+    let goal = fork ? null : { text: meta.goalText, status: meta.goalStatus };
+    let goalFromLog = fork, goalSeq = 0;
     const initialCwd = typeof sessionInfo.cwd === "string" ? sessionInfo.cwd : meta.cwd;
     let workingDirectory = typeof initialCwd === "string" && path.isAbsolute(initialCwd) ? initialCwd : null;
 
-    for (const event of events) {
+    for (let index = start; index < events.length; index++) {
+      const event = events[index];
       const data = event.data || {};
       if (event.time > lastActivityAt) lastActivityAt = event.time;
       lastEvent = event;
@@ -1263,6 +1308,11 @@ export function createSessionSource({ dshHome, parsedCacheLimit = PARSED_CACHE_L
       if (day) activity[day] = (activity[day] || 0) + 1;
 
       switch (event.type) {
+        case "goal/change":
+          goalFromLog = true;
+          goal = changedGoal(data);
+          goalSeq = event.seq;
+          break;
         case "session/end-seed":
           lastSeedSeq = event.seq;
           break;
@@ -1275,7 +1325,7 @@ export function createSessionSource({ dshHome, parsedCacheLimit = PARSED_CACHE_L
           // The host enqueues native reminders as user/message and may wake a
           // reused session before its next turn/start is on disk. A wake is not
           // an owner request: keep reminder text out of task/AI evidence.
-          if (sourceKind === "schedule") { lastWakeEnvelopeSeq = event.seq; break; }
+          if (sourceKind === "schedule" || sourceKind === "goal") { lastWakeEnvelopeSeq = event.seq; break; }
           if (sourceKind === undefined || sourceKind === "user") {
             // Archive advice is separate: even an opaque native input after
             // turn/end means we cannot certify that the host session is idle.
@@ -1306,7 +1356,8 @@ export function createSessionSource({ dshHome, parsedCacheLimit = PARSED_CACHE_L
           if (text) {
             lastAssistantText = { seq: event.seq, time: event.time, text };
           }
-          for (const content of data.message?.content || []) {
+          if (!Array.isArray(data.message?.content)) break;
+          for (const content of data.message.content) {
             if (content?.type === "tool-call" && content.name && content.id && !toolCallsById.has(content.id)) {
               // The authoritative call event is `tool/call`; keep this as fallback
               // for older logs where that event was not written.
@@ -1377,7 +1428,7 @@ export function createSessionSource({ dshHome, parsedCacheLimit = PARSED_CACHE_L
         }
         case "turn/end": {
           const reason = data.reason || {};
-          const kind = String(reason.kind || "completed");
+          const kind = typeof reason.kind === "string" && /^[a-z][a-z0-9-]{0,47}$/.test(reason.kind) ? reason.kind : "unknown";
           turnEnds.push({
             seq: event.seq,
             time: event.time,
@@ -1449,11 +1500,6 @@ export function createSessionSource({ dshHome, parsedCacheLimit = PARSED_CACHE_L
     ]) {
       for (const item of list) if (!timeBySeq.has(item.seq)) timeBySeq.set(item.seq, item.time);
     }
-    const parentSession = typeof sessionInfo.parentSession === "string" ? sessionInfo.parentSession : meta.parentSession;
-    // A contradictory/legacy zero-depth header never promotes work listed
-    // by a DSH parent to a top-level user session.
-    const delegationDepth = Math.max(Number.isFinite(sessionInfo.delegationDepth) ? sessionInfo.delegationDepth : 0,
-      parentSession || sessionInfo.origin === "subagent" ? 1 : 0, meta.delegationDepth || 0);
     const createdAt = Number(sessionInfo.createdAt) || meta.createdAt || (events[0]?.time ?? 0);
     const cwd = typeof sessionInfo.cwd === "string" ? sessionInfo.cwd : meta.cwd;
     // Prefer the latest usable session/title event. The discovery / projcache
@@ -1465,8 +1511,10 @@ export function createSessionSource({ dshHome, parsedCacheLimit = PARSED_CACHE_L
     if (!fromEvent) titleSource = null;
     const resolvedTitle =
       fromEvent ||
-      readableTitle(meta.title, users.find(digestOwnerText)?.text) ||
+      readableTitle(fork ? "" : meta.title, users.find(digestOwnerText)?.text) ||
       t("会话 {0}", [meta.id.slice(-6)]);
+    // A completed objective cannot prove completion of later owner work.
+    if (goal?.status === "done" && goalSeq && users.some(row => row.seq > goalSeq && (row.images || digestOwnerText(row)))) goal = null;
     const lastTurnEnd = turnEnds[turnEnds.length - 1] || null;
     const hasOpenTurn = (turnStarts.at(-1)?.seq || 0) > Math.max(lastTurnEnd?.seq || 0, lastSeedSeq);
     const isLive = sessionLiveness({ ...meta, lastActivityAt, hasOpenTurn });
@@ -1497,9 +1545,10 @@ export function createSessionSource({ dshHome, parsedCacheLimit = PARSED_CACHE_L
       },
       title: resolvedTitle,
       titleSource,
+      goalFromLog,
       goal: {
-        text: typeof meta.goalText === "string" && meta.goalText.trim() ? clip(meta.goalText.trim(), 160) : null,
-        status: meta.goalStatus === "done" ? "done" : meta.goalStatus ? "active" : null,
+        text: typeof goal?.text === "string" && goal.text.trim() ? clip(goal.text.trim(), 160) : null,
+        status: goal?.status || null,
       },
       users,
       signals,
@@ -1520,9 +1569,9 @@ export function createSessionSource({ dshHome, parsedCacheLimit = PARSED_CACHE_L
       lastAssistantText,
       lastTurnEnd,
       turnCount: Math.max(turnStarts.length, turnEnds.length),
-      turnOutline: Array.isArray(meta.turnOutline) ? meta.turnOutline : [],
+      turnOutline: !fork && Array.isArray(meta.turnOutline) ? meta.turnOutline : [],
       assistantMessageCount: assistantTexts,
-      eventCount: events.length,
+      eventCount: events.length - start,
       isLive,
       hasOpenTurn,
       diagnostics,
@@ -1559,7 +1608,7 @@ export function createSessionSource({ dshHome, parsedCacheLimit = PARSED_CACHE_L
       parentSession: parsed.parentSession,
       delegationDepth: parsed.delegationDepth,
       origin: parsed.origin,
-      nativeIdentityRev: 1, // available only after the header has been checked against this ID
+      nativeIdentityRev: NATIVE_IDENTITY_REV, // available only after the header has been checked against this ID
       delegatedTask: parsed.delegatedTask || null,
       lastActivityAt: parsed.lastActivityAt,
       eventCount: parsed.eventCount,
@@ -1581,6 +1630,7 @@ export function createSessionSource({ dshHome, parsedCacheLimit = PARSED_CACHE_L
       lastTurnStartSeq: parsed.turnStarts[parsed.turnStarts.length - 1]?.seq ?? 0,
       goalText: parsed.goal?.text || null,
       goalStatus: parsed.goal?.status || null,
+      goalFromLog: parsed.goalFromLog,
       activity: parsed.activity,
       recentWrites: recentWritesOf(parsed, Date.now()),
       parsedAt: new Date().toISOString(),

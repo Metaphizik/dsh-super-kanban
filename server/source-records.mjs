@@ -39,6 +39,9 @@ export const validDirectory = (value) => typeof value === "string" && value.leng
   // On Windows "/work" depends on the current drive. Keep imported POSIX
   // paths as historical identities without reading from an unrelated drive.
   (process.platform !== "win32" || path.parse(value).root.length > 1);
+export function indexDirectory(value) {
+  return validDirectory(value) ? path.resolve(value) : null;
+}
 // Historical snapshots from a different desktop OS are still readable in backups.
 const storedDirectory = (v) => validDirectory(v) || (typeof v === "string" && v.length <= 4096 &&
   !v.includes("\0") && (path.win32.isAbsolute(v) || path.posix.isAbsolute(v)));

@@ -184,9 +184,9 @@ pull requests and push release commits and tags directly. Follow the release
 process in [docs/MARKET.md](./docs/MARKET.md) and tag the commit whose
 `package.json` version matches the tag.
 
-The release workflow keeps only the **three newest GitHub Releases**; older
-release pages are pruned (tags and commits are retained, so historical version
-pins in the market index and older changelog tag links still resolve).
+Release pages are retained by default. Setting the repository variable
+`PRUNE_OLD_RELEASE_PAGES` to `true` keeps the three newest pages. Historical
+tags and commits remain available for market pins and changelog links.
 
 ## Reporting bugs
 

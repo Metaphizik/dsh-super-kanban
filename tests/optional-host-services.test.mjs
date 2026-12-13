@@ -60,6 +60,40 @@ test("DSH without its optional sidebar/files still mounts the main board; provid
   off();f.refresh();assert.equal(signals,2);
 });
 
+test("DSH 0.3 desktopFiles takes priority without replaying denied or stale actions on the legacy API", async () => {
+  let legacy = 0, allow = false;
+  const seen = [], pending = Promise.withResolvers();
+  const session = {
+    canOpenWorkspacePath: async () => ({ ok: true, value: true }),
+    openWorkspacePath: async () => { legacy++; return { ok: true, value: { opened: true } }; },
+  };
+  const desktopFiles = {
+    canOpen: async () => ({ ok: true, value: allow }),
+    open: async (request, signal) => {
+      assert.ok(signal instanceof AbortSignal);
+      seen.push({ ...request });
+      return { ok: allow, value: { opened: allow } };
+    },
+  };
+  const workspaceFiles = { stat: async (id) => id === "wait" ? pending.promise : { ok: true, value: { absolutePath: "/verified/report.md" } } };
+  const f = fixture({ remote: { session, desktopFiles, workspaceFiles }, "remote.session": session,
+    "remote.desktopFiles": desktopFiles, "remote.workspaceFiles": workspaceFiles });
+  assert.equal(await f.host.canOpenNativeFile(), false);
+  assert.equal(await f.host.openNativeFile("/file.md", "open"), false);
+  allow = true;
+  assert.equal(await f.host.canOpenNativeFile(), true);
+  assert.equal(await f.host.openNativeFile("report.md", "reveal", "source"), true);
+  const stale = f.host.openNativeFile("report.md", "open", "wait");
+  delete f.services["remote.desktopFiles"];
+  f.refresh();
+  pending.resolve({ ok: true, value: { absolutePath: "/verified/report.md" } });
+  assert.equal(await stale, false);
+  assert.deepEqual(seen, [{ path: "/file.md" }, { path: "/verified/report.md", action: "reveal" }]);
+  assert.equal(legacy, 0);
+  assert.equal(await f.host.openNativeFile("/file.md", "open"), true);
+  assert.equal(legacy, 1);
+});
+
 test("task terminal reveals only the card's mounted source; no terminals for unlinked cards, missing kinds or superseding selection",async()=>{
   const opened=[],moves=[];let mounted, selected=null, registered=true, supersede=false;
   const mountedView={getSnapshot:()=>mounted};

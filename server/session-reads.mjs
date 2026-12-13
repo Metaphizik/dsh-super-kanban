@@ -2,7 +2,7 @@
 import { Worker, isMainThread, parentPort, workerData } from "node:worker_threads";
 import { currentLanguage, runWithLanguage } from "./i18n.mjs";
 import { readTaskProjection } from "./session-task-read.mjs";
-import { createSessionSource } from "./sessions.mjs";
+import { createSessionSource, currentTurnEnd } from "./sessions.mjs";
 
 export const MAX_SESSION_READS = 9; // one active and at most eight queued
 const serviceError = (code) => Object.assign(new Error(code), { code });
@@ -13,12 +13,12 @@ function readPage(source, meta, after, limit) {
   return {
     session: {
       id: parsed.id, title: parsed.title,
-      goalText: parsed.goal?.text || meta.goalText || null,
-      goalStatus: parsed.goal?.status || meta.goalStatus || null,
+      goalText: parsed.goal?.text || null,
+      goalStatus: parsed.goal?.status || null,
       ...source.latestTodos(parsed),
       createdAt: parsed.session.createdAt, lastActivityAt: parsed.lastActivityAt,
       turns: parsed.turnCount, eventCount: parsed.eventCount,
-      status: parsed.isLive ? "active" : parsed.lastTurnEnd?.kind || "unknown",
+      status: parsed.isLive ? "active" : currentTurnEnd(parsed)?.kind || "unknown",
       path: parsed.file, cwd: parsed.session.cwd, parentSession: parsed.parentSession,
       delegationDepth: parsed.delegationDepth, isLive: parsed.isLive,
     },

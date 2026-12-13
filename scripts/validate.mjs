@@ -133,18 +133,22 @@ export const REQUIRED_SERVER_FILES = [
   "server/continue-prompt.mjs",
   "server/local-source-commands.mjs",
   "server/local-sources.mjs",
+  "server/claude-index.mjs",
+  "server/sqlite-adapters.mjs",
   "server/scan-task-index.mjs",
   "server/source-records.mjs",
   "server/sse.mjs",
   "server/ideas.mjs",
   "server/board-response.mjs",
   "server/sessions.mjs",
+  "server/session-goal.mjs",
   "server/session-reads.mjs",
   "server/session-exclusions.mjs",
   "server/session-task-read.mjs",
   "server/backup-file.mjs",
   "server/analyzer-rules.mjs",
   "server/analyzer-llm.mjs",
+  "server/analysis-text.mjs",
   "server/native-llm.mjs",
   "server/native-schedules.mjs",
   "server/native-session-ownership.mjs",
@@ -191,8 +195,9 @@ export function dshReleaseRangeProblem(pkg) {
   // This is our tested host line, not a replacement for the SemVer parser.
   // A decision to support a new DSH minor should update this policy and its host tests together.
   const ceiling = "<0.3.0-0";
-  if (isSemverRange(range) && range.split("||").every((branch) => branch.trim().split(/\s+/u).includes(ceiling))) return null;
-  return `package.json: every engines.dsh range branch for a new release must include ${ceiling}; DSH includes prereleases`;
+  if (isSemverRange(range) && range.split("||").every((branch) =>
+    branch.trim() === "0.3.0-rc.1" || branch.trim().split(/\s+/u).includes(ceiling))) return null;
+  return `package.json: every engines.dsh range branch for a new release must include ${ceiling} or exactly pin 0.3.0-rc.1; DSH includes prereleases`;
 }
 
 /** Normalized `https://github.com/<owner>/<repo>` from package.json. */

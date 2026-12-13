@@ -31,7 +31,9 @@ function TaskCard({ task, scopeContext, signal, onOpen, onApprove, onAccept, tas
   const completion = manual?.label || sessionCompletionLabel(task);
   const scope = taskScopeLabel(task, scopeContext), activity = timeValue(task.lastActivityAt);
   const supporting = Boolean(urgent || readyToAccept || firstApproval || (completion && !running));
-  const dueMeta = supporting && task.dueDate ? dueLabel(task) : "";
+  const today = task.dueDate ? localDateKey(Date.now()) : "";
+  const deadline = deadlineKind(task, today);
+  const dueMeta = supporting && task.dueDate ? dueLabel(task, today) : "";
   const reviewIssue = Boolean(urgent?.kind === "issue" && issues && !firstApproval && !readyToAccept);
   const showChecklistMetric = !done && subtasks.length > 0 && !progress?.checklist && !boundedTodoProgress(task);
   const showMetrics = priority !== "P2" || (!done && ((!reviewIssue && issues) || artifacts.length || showChecklistMetric));
@@ -92,7 +94,7 @@ function TaskCard({ task, scopeContext, signal, onOpen, onApprove, onAccept, tas
         scope ? h("span", { className: "sk-card-ws", title: [scope, task.workspacePath].filter(Boolean).join(" · ") }, scope) : null,
         externalTools ? h(React.Fragment, null, scope ? h("span", { className: "sk-card-ws-sep", "aria-hidden": true }, "·") : null, h("span", { className: "sk-source-label", title: externalTools }, externalTools)) : null,
         (dueMeta || activity) && (scope || externalTools) ? h("span", { className: "sk-card-ws-sep", "aria-hidden": true }, "·") : null,
-        dueMeta ? h("span", { className: "sk-card-time", title: task.dueDate }, dueMeta)
+        dueMeta ? h("span", { className: "sk-card-time", "data-deadline": deadline || undefined, title: task.dueDate }, dueMeta)
           : activity ? h("span", { className: "sk-card-time" }, relTime(activity)) : null),
       h(
         "span",
@@ -164,7 +166,8 @@ function TaskCard({ task, scopeContext, signal, onOpen, onApprove, onAccept, tas
           : (running || task.dueDate)
             ? h("div", { className: "sk-card-planning" },
                 running && h("span", { className: cx("sk-run-label", task.sessionContext?.estimated && "is-estimated") }, running),
-                task.dueDate && h("span", { title: task.dueDate }, dueLabel(task)))
+                task.dueDate && h("time", { dateTime: task.dueDate, title: task.dueDate, "data-deadline": deadline || undefined },
+                  h(Icon, { name: deadline === "overdue" ? "clock" : "calendar", size: 13 }), dueLabel(task, today)))
             : summary
               ? h("div", { className: "sk-card-summary", title: summary }, summary)
               : null),
