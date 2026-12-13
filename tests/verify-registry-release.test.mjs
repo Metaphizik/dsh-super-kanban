@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { verifyPublicArtifact } from "../scripts/verify-registry-release.mjs";
+import { verifyPublicArtifact, waitForPublicArtifact } from "../scripts/verify-registry-release.mjs";
 
 const bytes = Buffer.from("reviewed release bytes");
 const commit = "a".repeat(40);
@@ -49,4 +49,26 @@ test("metadata disagreement is not absence, and an unreviewed archive URL is nev
     assert.equal(f.urls.length, 1);
   }
   await assert.rejects(verifyPublicArtifact({...pack, size: 0}, commit, fixture().request), /Invalid expected/);
+});
+
+test("post-publish waits through registry propagation and a delayed archive, then verifies actual bytes", async () => {
+  const missing = () => new Response(null, { status: 404 });
+  const replies = [missing(), missing(), missing(), missing(), missing(), missing(),
+    new Response(null, { status: 503 }), Response.json(meta), missing(), Response.json(meta), new Response(bytes)];
+  let elapsed = 0;
+  assert.equal(await waitForPublicArtifact(pack, commit, async () => replies.shift(), ms => { elapsed += ms; }), "verified");
+  assert.ok(elapsed > 31000);
+  assert.equal(replies.length, 0);
+});
+
+test("post-publish waits are bounded and never retry identity or content mismatches", async () => {
+  let elapsed = 0;
+  await assert.rejects(waitForPublicArtifact(pack, commit, async () => new Response(null, { status: 404 }),
+    ms => { elapsed += ms; }), /do not retag/);
+  assert.equal(elapsed, 181000);
+  const unexpected = () => assert.fail("unexpected retry");
+  for (const f of [fixture(Response.json({ ...meta, gitHead: "b".repeat(40) })),
+    fixture(Response.json(meta), new Response(Buffer.alloc(bytes.length))), fixture(new Response(null, { status: 403 }))]) {
+    await assert.rejects(waitForPublicArtifact(pack, commit, f.request, unexpected), /tagged package|HTTP 403/);
+  }
 });

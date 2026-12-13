@@ -8,6 +8,28 @@ import { checkPackReport } from "./check-package.mjs";
 const registry = "https://registry.npmjs.org/";
 const options = () => ({ redirect: "error", signal: AbortSignal.timeout(30_000) });
 
+function httpFailure(resource, status) {
+  return Object.assign(new Error(`Public npm ${resource} returned HTTP ${status}`), {
+    temporary: [404, 408, 429, 500, 502, 503, 504].includes(status),
+  });
+}
+
+// The metadata and archive can reach public registry caches at different times.
+// Only the post-publish step waits. Never reinterpret a failed check as absence.
+export async function waitForPublicArtifact(pack, commit, request = fetch, pause = sleep) {
+  const delays = [0, 1000, 2000, 4000, 8000, 16000, 30000, 30000, 30000, 30000, 30000];
+  for (const delay of delays) {
+    if (delay) await pause(delay);
+    try {
+      const status = await verifyPublicArtifact(pack, commit, request);
+      if (status === "verified") return status;
+    } catch (error) {
+      if (!error.temporary) throw error;
+    }
+  }
+  throw new Error("Exact version is not visible on public npm yet. Re-run the same tag; do not retag.");
+}
+
 /** A 404 is the only condition under which a first publish may proceed. */
 export async function verifyPublicArtifact(pack, commit, request = fetch) {
   const { name, version, integrity, size } = pack;
@@ -16,7 +38,7 @@ export async function verifyPublicArtifact(pack, commit, request = fetch) {
       !Number.isSafeInteger(size) || size <= 0) throw new Error("Invalid expected package identity, commit, size or SHA-512");
   const metadata = await request(registry + name + "/" + version, options());
   if (metadata.status === 404) return "absent";
-  if (metadata.status !== 200) throw new Error("Public npm metadata returned HTTP " + metadata.status);
+  if (metadata.status !== 200) throw httpFailure("metadata", metadata.status);
   const value = await metadata.json();
   const url = registry + name + "/-/" + name + "-" + version + ".tgz";
   if (value.name !== name || value.version !== version || value.gitHead !== commit ||
@@ -24,7 +46,7 @@ export async function verifyPublicArtifact(pack, commit, request = fetch) {
     throw new Error("Published name, version, gitHead, SHA-512 or tarball URL differs from the tagged package. Do not republish or move the tag.");
   }
   const archive = await request(url, options());
-  if (archive.status !== 200 || !archive.body) throw new Error("Public npm tarball returned HTTP " + archive.status);
+  if (archive.status !== 200 || !archive.body) throw httpFailure("tarball", archive.status);
   const hash = createHash("sha512");
   let length = 0;
   for await (const bytes of archive.body) {
@@ -44,15 +66,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     checkPackReport(report);
     const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
     if (pkg.name !== report[0].name || pkg.version !== report[0].version) throw new Error("Local pack report does not describe this checkout");
-    const delays = mode === "--required" ? [0, 1_000, 2_000, 4_000, 8_000, 16_000] : [0];
-    let status;
-    for (const delay of delays) {
-      if (delay) await sleep(delay);
-      status = await verifyPublicArtifact(report[0], commit);
-      if (status === "verified") break;
-    }
-    if (mode === "--required" && status !== "verified") throw new Error("Exact version is not visible on public npm yet. Re-run the same tag; do not retag.");
-    console.log(status);
+    const verify = mode === "--required" ? waitForPublicArtifact : verifyPublicArtifact;
+    console.log(await verify(report[0], commit));
   } catch (error) {
     console.error("Release verification failed: " + error.message);
     process.exitCode = 1;

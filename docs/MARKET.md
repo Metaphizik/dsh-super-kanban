@@ -147,7 +147,7 @@ git push --atomic origin HEAD:refs/heads/main "refs/tags/v$release_version"
 npm view "dsh-super-kanban@$release_version" version
 ```
 
-发布步骤通过仓库 Secret `NPM_TOKEN` 读取有发布权限的 npm 细粒度访问令牌。重跑相同 tag 时，已存在的版本只做核验，不重复推送：公开 npm 的 gitHead 必须等于 tag 的代码提交，下载的 tarball 字节数和 SHA-512 必须与通过文件清单检查的本地打包结果一致。仅明确的 404 允许首次发布；网络故障、包内容不一致时停止，不移动 tag，也不覆盖该版本。
+发布步骤通过仓库 Secret `NPM_TOKEN` 读取有发布权限的 npm 细粒度访问令牌。重跑相同 tag 时，已存在的版本只做核验，不重复推送：公开 npm 的 gitHead 必须等于 tag 的代码提交，下载的 tarball 字节数和 SHA-512 必须与通过文件清单检查的本地打包结果一致。发布前仅元数据明确返回 404 时允许首次发布。发布后等待公开索引和压缩包同步，遇到 404、限流或部分临时 HTTP 错误时，最多重试 10 次，累计等待 181 秒。提交号、包地址或完整性不符时立即停止。重跑同一标签，不移动标签或覆盖已有版本。
 
 ### 索引提交与校验
 
