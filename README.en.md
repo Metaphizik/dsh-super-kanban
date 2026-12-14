@@ -16,10 +16,10 @@ Super Kanban turns DeepSeek Harness (DSH) conversations into task cards. Use the
 
 ### Install
 
-> Board `0.12.5` supports DSH 0.2 starting at `0.2.1-rc.5` and the specific build `0.3.0-rc.1`. Scans use the default v4 file logs and report partial coverage for sessions migrated to SQLite.
+> Source version `0.12.7` supports the DSH 0.2 line starting at `0.2.1-rc.5` and the two builds `0.3.0-rc.1` and `0.3.0-rc.2`. Scans read compressed and plain v4 logs and inline sessions in SQLite schema 3. Open cold archives in DSH first.
 
 - **Plugin market** · In DSH, open **Plugins → Discover** and add `https://topmindspace.github.io/dsh-super-kanban/index.json`. Open **Super Kanban**, choose a version, and install it. If Discover is missing, enable the experimental plugin market using the [installation guide](https://github.com/topmindspace/dsh-super-kanban/blob/main/docs/INSTALL.md#方式-a插件市场索引推荐).
-- **npm** · Open **Plugins → Add plugin** and enter `dsh-super-kanban@0.12.5`. Replace `0.12.5` with the version you want.
+- **npm** · Open **Plugins → Add plugin** and enter `dsh-super-kanban@0.12.7`. After upgrading, check the installed version on the Plugins page.
 - **Git or local folder** · Add the repository URL or select a local folder in the plugin page. To pin a version, check out its tag and follow the [source installation steps](https://github.com/topmindspace/dsh-super-kanban/blob/main/docs/INSTALL.md#方式-d本地目录源码脚本).
 
 Enable the plugin and reload DSH. [Verify your version, upgrade, roll back, or uninstall](https://github.com/topmindspace/dsh-super-kanban/blob/main/docs/INSTALL.md)
@@ -43,7 +43,8 @@ Enable the plugin and reload DSH. [Verify your version, upgrade, roll back, or u
 ### Follow multiple sessions
 
 - **Automatic task organization** · Incremental scans extract goals, progress, blockers, and deliverables to create or update task cards. Link multiple sessions to one task. When auto-scan is enabled, a completed turn can bring the next scan forward.
-- **Live status, in-board approvals, and inbox** · Filter running tasks and track pending approvals, questions, plan reviews, blockers, and work awaiting acceptance in one place. Inspect the exact command, working directory, or plan Markdown and allow once, reject, or approve plans directly across the full board, sidebar, task drawer, floating board, and floating launcher (including active sessions without cards yet), while keeping a one-click link back to the session.
+- **Lock status** · Lock the current status with one click or change columns to lock it automatically. Progress has its own lock. Pending verification remains visible even with every item checked. [Correct an assessment](https://github.com/topmindspace/dsh-super-kanban/blob/main/docs/WORKFLOWS.en.md#correct-an-assessment)
+- **Live status, in-board approvals, and inbox** · Filter running tasks and track pending approvals, questions, plan reviews, blockers, and work awaiting acceptance in one place. Inspect the exact command, working directory, or plan Markdown and allow once, reject, or approve plans directly across the full board, sidebar, task drawer, floating board, and floating launcher (including active sessions without cards yet), while keeping a one-click link back to the session. Remote commands show their execution host. For Computer Use app requests, the option to remember a decision starts unchecked.
 - **Full board, sidebar, and floating board** · The same board can fill the main area, dock beside the conversation, or float above it. Only one form shows at a time. The floating entry is on by default in conversations. Drag it where you like, or hide it from its context menu or in settings. Expand it to handle tasks awaiting acceptance, inbox items, running tasks, and recent tasks, jot down a quick to-do, or open quick chat.
 - **Turn review** · When a turn ends, its card appears above the floating entry. Click the card to open the source conversation or use the green check to mark the turn as reviewed. To accept the whole task, open task details, check the deliverables, and complete the remaining subtasks.
 - **Long columns and quick actions** · Each column scrolls independently and shows up to 30 cards per page. The Done column can collapse and still accepts drops. Right-click a card or use its menu to move, pin, or archive it.
@@ -98,7 +99,7 @@ Task and project notes stay in `~/.dsh/storages/super-kanban/` on your machine. 
 
 ## Compatibility
 
-The current source (0.12.5) declares DSH `>=0.2.1-rc.5 <0.3.0-0 || 0.3.0-rc.1` and requires Node.js `>= 22.19.0`. DSH Desktop includes its own runtime. If you run the standalone `dsh web` CLI, its release may need a newer Node version; see the [installation guide](https://github.com/topmindspace/dsh-super-kanban/blob/main/docs/INSTALL.md). Tested on macOS; other desktop platforms have not been individually verified. The plugin has no third-party runtime dependencies.
+The current source (0.12.7) declares DSH `>=0.2.1-rc.5 <0.3.0-0 || 0.3.0-rc.1 || 0.3.0-rc.2` and requires Node.js `>= 22.19.0`. DSH Desktop includes its own runtime. If you run the standalone `dsh web` CLI, its release may need a newer Node version; see the [installation guide](https://github.com/topmindspace/dsh-super-kanban/blob/main/docs/INSTALL.md). Tested on macOS; other desktop platforms have not been individually verified. The plugin has no third-party runtime dependencies.
 
 ## Documentation and contributing
 

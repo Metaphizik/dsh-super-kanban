@@ -149,7 +149,7 @@ try {
     }
     for (const language of ["zh", "en"]) await run({ extraTasks:1 }, (page,url) => verifyAssessmentTrace(page,url,language));
     for (const language of ["zh", "en"]) for (const verify of [verifyFieldProtection,verifyQuietAiOutcome]) {
-      await run({extraTasks:1},(page,url)=>verify(page,url,language));
+      await run({extraTasks:1,linkedContinuation:verify === verifyFieldProtection},(page,url)=>verify(page,url,language));
     }
     console.log("Passed bilingual field protection, conflict-safe selective unlock and quiet automatic assessment recovery.");
     for (const language of ["zh", "en"]) await run({extraTasks:0}, (page,url) => verifyTaskBrief(page,url,language));

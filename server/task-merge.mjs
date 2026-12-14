@@ -133,7 +133,17 @@ export function mergeSubtasks(...sources) {
     const group = todoGroups.get(item.text);
     if (!group) { todoGroups.set(item.text, [item]); return; }
     if (item.todoSourcesIncomplete) group[0].todoSourcesIncomplete = true;
-    if (group.some(previous => sameTodoOwner(previous, item))) return;
+    const owner = group.findIndex(previous => sameTodoOwner(previous, item));
+    if (owner !== -1) {
+      // Two rows of one snapshot can share a label after clipping. Keep an
+      // actual open action visible without reviving a superseded snapshot.
+      const prior = group[owner];
+      if (prior.seq && prior.seq === item.seq && prior.done && !item.done) {
+        if (prior.todoSourcesIncomplete) item.todoSourcesIncomplete = true;
+        group[owner] = item;
+      }
+      return;
+    }
     if (group.length < MAX_SESSIONS_PER_TASK) group.push(item);
     else group[0].todoSourcesIncomplete = true; // attribution overflow: never retire by absence
   }
@@ -511,7 +521,10 @@ export function mergeTaskInto(target, source, { state, touchTask }) {
   target.issues = mergedIssues.issues;
   target.resolvedIssues = mergedIssues.resolvedIssues;
   target.tags = [...new Set([...(target.tags || []), ...(source.tags || [])])].slice(0, TAG_LIMIT);
-  target.lockedFields = [...new Set([...(target.lockedFields || []), ...(source.lockedFields || [])])];
+  // Status and numeric progress belong to the surviving card. Neither is
+  // imported from the supporting card, so its locks must not freeze them.
+  const importedLocks = (source.lockedFields || []).filter(field => field !== "status" && field !== "progress");
+  target.lockedFields = [...new Set([...(target.lockedFields || []), ...importedLocks])];
   target.nextSteps = [...new Set([...(target.nextSteps || []), ...(source.nextSteps || [])])].slice(0, NEXTSTEP_LIMIT);
   target.milestones = dedupeByText([...(target.milestones || []), ...(source.milestones || [])], MILESTONE_LIMIT);
   target.lastActivityAt = Math.max(target.lastActivityAt || 0, source.lastActivityAt || 0);

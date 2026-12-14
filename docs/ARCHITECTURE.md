@@ -43,6 +43,7 @@ flowchart TD
 | `server/local-sources.mjs` | 只读来源调度、限时工作线程、授权时间窗口、查询与分页 |
 | `server/sqlite-adapters.mjs` | Codex、OpenCode、WorkBuddy 和 Antigravity 的索引定位、可见性条件、时间字段与目录解析 |
 | `server/sessions.mjs` | 会话扫描与解析：发现、zstd 解压、事件解析、摘要 / 证据 / 子任务 / 产物提取 |
+| `server/session-sqlite.mjs` | 只读访问 DSH 第 3 版 SQLite 数据库，校验会话身份、分支、事件编码和版本 |
 | `server/session-goal.mjs` | 解析目标投影与日志变更，统一旧格式和 v4 的目标阶段 |
 | `server/claude-index.mjs` | 在外部来源工作线程内按文件名与首个主会话目录核实 Claude Code 会话，限量读取标题 |
 | `server/analysis-text.mjs` | 在生成研判摘录、绑定卡片提示和纠错请求时遮盖常见凭据，保留本地证据 |
@@ -111,7 +112,7 @@ sequenceDiagram
   participant DSH as DSH 宿主事件 / useSessionStatus
   participant Host as Host · index.mjs / service.mjs
   participant UI as 看板前端（全局/右侧/抽屉/悬浮）
-  DSH-->>Host: session/event (tool/call, working-directory/change)
+  DSH-->>Host: session/event (tool/call, workspace-root/change)
   Host->>Host: 预裁剪写入有界实时 LRU (200)
   DSH-->>UI: pending (approval / plan-review / question)
   UI->>Host: GET /super-kanban/api/session/:id/tool-call?callId=...
@@ -135,7 +136,7 @@ sequenceDiagram
 - **解析缓存与重试**：扫描和交互读取分别维护有界的内存解析缓存，并校验文件签名与解析所需的元数据。在持久扫描缓存中，已确认的格式错误在文件未变化时只保留失败记录，不重复解码；仍可显式重试。临时无法读取文件或扫描 worker 短时不可用时，本轮报告读取失败，下次范围内的普通增量扫描会再试，重启后也一样。
 - **刷新成本**：浏览器每 4s（扫描中 1.2s）轮询 `/state`，但只在轻量 `stateSignature`（任务 id/updatedAt/status/archived + scan/settings/usage/stats/activity/workspaces）变化时才重渲染，避免大 evidence 数组的重复序列化。
   全局、右侧和悬浮看板在同一窗口共享轮询、SSE 和在途读取。写入成功或收到变更事件后开启新一轮，迟到的旧响应会被丢弃。 项目的「其他工具动态」按当前范围独立轮询：同一时间只保留一个请求或下次刷新计时，隐藏页暂停调度，切换范围时取消旧请求并丢弃旧结果。
-- **活跃周期与历史沉寂去噪** · 新装默认活跃周期为 7 天（可配置 1–365 天，设置含 3 天档位）。增量发现保留轻量会话元数据，跳过周期外未变化的日志、研判和自动关联。扩大窗口或全量扫描纳入超过 7 天无活动的旧会话时，规则引擎与 `trustedAnalysis` 不会再将其标为 `in_progress` + `attention: "review"` / `"interrupted"` / `"waiting_user"`：AI 判定已完成且无验收条件/未完成人工子任务的沉寂正常结束会话归入 `done`（`completionBasis: "history_completed"`），其余沉寂旧会话归入 `backlog` 并清空 `attention`；旧会话一旦恢复活跃或产生新轮次，立即回到正常进行中与待确认流程。升级后的扫描同时静默清理存量未编辑自动卡上的陈旧待处理提示。旧卡和既有摘要仍可查看，手动全量扫描覆盖全部历史，维护页亦支持「重置自动任务并重扫」（自动写入恢复点，保留手动任务、带本地来源或文件凭据的任务、项目与当日 AI 预算）。
+- **活跃周期与历史任务** · 增量扫描默认覆盖近 7 天，可在设置中调整。旧会话没有新证据时，闲置时长不会成为完成依据。未编辑的自动任务在满足清理条件后移出待处理，进行中的任务回到待办。用户已固定状态、已置顶、已编辑、有验收条件或仍有人工未完成事项的卡保留。手动全量扫描覆盖全部历史。
 - **研判上下文** · 摘要不超过 1500 UTF-8 字节，优先保留原始委托、最新要求和错误类型/序号。符合当前轮次和来源核验的 Node 测试报告可提供结果与通过/失败数，不发命令、参数或原始输出；测试结果不等于任务完成或人工验收。只有本会话已绑定的当前卡可以附上短标题和状态，不给相邻卡清单、其他卡内容、用户备注或验收条件。
   显式或默认 provider 不可用时不自动换模型，直接规则降级并在扫描结论说明；无 `ctx.llm` 的旧 DSH 同样规则降级。
   请求不传 `sessionId`、不传 tools / 图片。
@@ -166,6 +167,7 @@ LLM 请求经 **DSH 原生 LLM 服务**（`ctx.llm`）发出：插件不再直�
 
 ### 任务判断与写入
 
+- 自动研判先识别本轮用户要求、助手答复和测试记录。明确的验证缺口、仍有未完成阶段或失败的当前测试优先于清单全勾。仅讨论方案时跳过模型和进度更新。模型返回的百分比缺少完成依据时，用本轮可核对的清单比例或未知值。手动固定状态保留列，进度锁独立。
 - 规则引擎分别记录会话运行情况、任务阶段和完成依据。普通轮次正常结束时保留待确认状态，明确的 DSH 目标完成、当前轮待办完成或用户确认可提供完成依据。维护重置不重建还有未读轮次的卡，即使它完全由扫描生成、真实轮次序号尚未落盘。
 - 浏览器用 DSH `useSessionStatus` 读取关联会话的运行和待交互状态，快照里缺失的会话视为空闲。宿主未提供该快照时，依据扫描快照和最近活动显示「可能运行中」。主会话提供任务阶段依据，其他会话可以补充证据、运行和待交互信息。对携带原生 `answer` 通道的待审批、方案审阅与应用授权对象，看板通过同一原生载体直接结算，并经 `GET /session/:id/tool-call` 获取对应 `callId` 的命令与工作目录实现知情审批；旧版宿主自动退回「打开会话」。
 - 用户填写的验收条件随任务保存。主会话提供完成依据时进入待验收。手动移入完成列只改状态，仍能显式验收。真正验收的时间与最近 20 条活动分开保存；重开或更改验收条件后不再作为当前凭据，旧卡缺少证据时不推断。续做草稿按用户选择的关联会话生成，保留当前验收条件、已知交付物、未完成项和来源定位。
@@ -281,9 +283,15 @@ LLM 请求经 **DSH 原生 LLM 服务**（`ctx.llm`）发出：插件不再直�
 - 插件按帧边界逐段解压后拼成文本，再按行解析 JSON；解析失败的行走容错计数，不会让整个会话失败；
 - 使用到的关键事件：`session`、`user/message`、`assistant/message`、`tool/call`、`tool/result`、`todo/write`、`turn/start`、`turn/end`、`session/title`、`deliverables/presented`、`workspace/changes`、`system/message`。
 
-> 插件对会话日志 **只读**，不会写入或修改 `~/.dsh/sessions`。
+若 DSH 关闭压缩，读取同目录的 `session.v4.jsonl`，只解析已换行的完整记录。两种编码并存时跳过该会话，研判返回后也会复核是否出现了冲突副本。
 
-同一个 `parentSession` 既可能表示分支来源，也可能表示代理委派。用户分支从最后一条 `session/end-seed` 的 `inherited: true` 标记起读取，回退保留历史。子代理目录或非零委派深度优先于分支推断。日志身份冲突时跳过该会话。当前扫描支持默认的 v4 文件存储，未接入 DSH 的可选 SQLite 会话后端。
+文件缓存同时核对文件大小、修改时间、设备号、文件编号和状态变化时间。发现、读取、缓存复用和写回研判都使用同一签名。旧版签名会在首次扫描对应会话时失效。SQLite 的压缩事件每条只接受一个完整的 Zstandard 帧，解码时检查 UTF-8 和输出上限。
+
+可选的 [SQLite 存储](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.3.0-rc.2/packages/session/session-persistence-sqlite/README.zh.md)使用 `$DSH_HOME/sessions/.segments/sessions.sqlite`。后台线程以只读连接检查应用标识和数据库版本 3，通过 `session_events` 读取共享分支中的事件，支持 JSON 和 Zstandard。读取前核对事件数和存储字节数，逐行解码时校验序号、继承边界与解压上限。签名取自单个会话的段标识、头部和事件水位，其他会话写入 WAL 不会让本次研判失效。
+
+数据库已收录的会话及有迁移标记的会话均不再读取旧文件。标记与存储不符、冷归档或格式异常时提示覆盖不完整。插件不会迁移、解冻或改写会话记录。SQLite 本身可能创建 WAL 和共享内存辅助文件。看板无法从共享数据库确认单个会话可安全归档，原生归档请在 DSH 内操作。
+
+同一个 `parentSession` 既可能表示分支来源，也可能表示代理委派。用户分支从最后一条 `session/end-seed` 的 `inherited: true` 标记起提取任务证据，保留此前选定的执行主机和工作目录。回退保留历史。子代理目录或非零委派深度优先于分支推断。日志身份冲突时跳过该会话。
 
 除正常结束外，`blocked` 和 `error` 进入受阻状态，`max-tokens` 及无法识别的结束原因要求复核。未结束的轮次、新请求和人工锁定字段仍沿用各自的保护规则。
 

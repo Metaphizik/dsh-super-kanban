@@ -10,7 +10,7 @@ function reviewedHost() {
   const test = window.__boardChrome = { decisions: [], width: n => {
     document.querySelector("#test-pane").style.width = n + "px";
   } };
-  const status = new Map([
+  let status = new Map([
     ["fixture-session", { pendingInteraction: { key:"synthetic-approval", kind:"approval",
       toolName:"fixture-tool", reason:"Verify only: " + "longreason".repeat(18), answerable:true, answer:value => test.decisions.push(value) } }],
     ["fixture-running", { running: true }],
@@ -26,6 +26,35 @@ function reviewedHost() {
         } }});
     }
   }
+  if (search.has("reuse")) {
+    status.set("fixture-session", {pendingInteraction: {
+      key: "approval:reused", kind: "approval", callId: "same", toolName: "fixture-tool", reason: "First preview",
+      answerable: true, answer: value => test.decisions.push(["first", value]),
+    }});
+  }
+  if (search.has("questions")) {
+    status.clear();
+    const listeners = new Set();
+    let channel = "none";
+    test.channel = value => { channel = value; for (const notify of listeners) notify(); };
+    const app = search.get("questions") === "app";
+    const question = app ? {
+      id: "cua-app-access", question: "Fixture app?", detail: "Fixture scope",
+      intent: { kind: "approval", subject: { name: "Fixture app" }, approve: "Allow for this session",
+        reject: "Deny", remember: { approve: "Always allow", reject: "Always deny" } },
+      options: ["Deny", "Always deny", "Allow for this session", "Always allow"].map(label => ({ label })),
+    } : {
+      id: "plan-review", question: "Fixture plan?", detail: "# Review\n\n" + "- Step\n".repeat(50) + "\nLast paragraph",
+      intent: { kind: "plan-review", approve: "Approve", callId: "fixture-review" },
+      options: [{label:"Keep planning"}, {label:"Approve"}],
+    };
+    status.set("fixture-session", { pendingInteraction: {
+      sessionId: "fixture-session", key: "fixture-question", kind: app ? "question" : "plan-review", questions: [question],
+      snapshot: () => ({ channel, closed: false }),
+      subscribe(notify) { listeners.add(notify); return () => listeners.delete(notify); },
+      answer(value) { test.decisions.push(value); test.channel("none"); },
+    } });
+  }
   window.__ModuleLoader__ = { load({ factory }) {
     const slots = new Map(), React = window.React;
     factory(() => React).apply({
@@ -37,9 +66,19 @@ function reviewedHost() {
     });
     const props = { useSessionStatus:select => select(status), ...(side ? { sessionId:"fixture-session",
       useTabInfo:() => ({ tab:{ visible:true } }) } : {}) };
-    window.ReactDOM.createRoot(document.getElementById("root")).render(React.createElement("div",
+    const mount = window.ReactDOM.createRoot(document.getElementById("root"));
+    const render = () => mount.render(React.createElement("div",
       { id:"test-pane", style:{ width:initialWidth+"px", height:"100vh" } },
       slots.get(side ? "sidebar.right.pane.tab" : "main")(props)));
+    test.replaceRequest = () => {
+      const pending = status.get("fixture-session").pendingInteraction;
+      const replacement = pending.kind === "approval"
+        ? { ...pending, reason: "Second preview", answer: value => test.decisions.push(["second", value]) }
+        : { ...pending, questions: [{ ...pending.questions[0], detail: "Updated scope" }] };
+      status = new Map([["fixture-session", {pendingInteraction: replacement}]]);
+      render();
+    };
+    render();
   }};
 }
 
@@ -134,6 +173,73 @@ export async function verifyBoardChrome(page, fixture, language = "zh") {
   assert.deepEqual(await page.evaluate(() => window.__boardChrome.decisions), [["A","rejected"],["B","rejected"]]);
   await page.evaluate(() => window.__boardChrome.release());
   await page.keyboard.press("Escape");
+
+  // Same session, tool, request key and call id. Delay the second response to
+  // check that the new card cannot offer a grant against the previous command.
+  let previews = 0;
+  const gate = Promise.withResolvers();
+  await page.route("**/session/fixture-session/tool-call*", async route => {
+    const number = ++previews;
+    if (number > 1) await gate.promise;
+    await route.fulfill({ json: { ok:true, found:true, toolCall: {
+      name:"fixture-tool", callId:"same", command:"echo preview-" + number, cwd:"/demo", approvalContextComplete:true,
+    } } });
+  });
+  await page.goto(fixture.url + "/?lang=" + language + "&reuse=1");
+  await review.click();
+  const allow = button(queue, en ? "Allow once" : "允许一次");
+  try {
+    await queue.getByText("echo preview-1", {exact:true}).waitFor();
+    assert.equal(await allow.isEnabled(), true);
+    await page.evaluate(() => window.__boardChrome.replaceRequest());
+    await queue.getByText("Second preview", {exact:true}).waitFor();
+    assert.equal(await queue.getByText("echo preview-1", {exact:true}).count(), 0);
+    assert.equal(await allow.isDisabled(), true);
+  } finally { gate.resolve(); }
+  await queue.getByText("echo preview-2", {exact:true}).waitFor();
+  await allow.click();
+  assert.deepEqual(await page.evaluate(() => window.__boardChrome.decisions), [["second", "allowed-once"]]);
+  await page.keyboard.press("Escape");
+
+  // The channel can appear after the session table is published and disappear
+  // without another useSessionStatus snapshot. The fixture never contacts DSH.
+  for (const kind of ["plan", "app"]) {
+    await page.goto(fixture.url + "/?lang=" + language + "&questions=" + kind);
+    await root(page).locator(".sk-header-actions").waitFor();
+    assert.equal(await banner.count(), 0);
+    await page.evaluate(() => window.__boardChrome.channel("waterfall"));
+    await review.click();
+    if (kind === "plan") {
+      const approve = button(queue, en ? "Approve plan" : "批准方案");
+      assert.ok(await approve.isDisabled());
+      await button(queue, en ? "Show full plan" : "展开完整方案").click();
+      await queue.getByText("Last paragraph", {exact:true}).waitFor();
+      assert.deepEqual(await page.evaluate(() => window.__boardChrome.decisions), []);
+      await approve.click();
+    } else {
+      const remember = queue.getByRole("checkbox");
+      assert.equal(await remember.isChecked(), false);
+      assert.ok(await button(queue, en ? "Allow for this session" : "仅本次会话允许").isVisible());
+      await remember.check();
+      assert.ok(await button(queue, en ? "Always allow" : "始终允许").isVisible());
+      assert.deepEqual(await page.evaluate(() => window.__boardChrome.decisions), []);
+      await page.evaluate(() => window.__boardChrome.replaceRequest());
+      await queue.getByText("Updated scope", { exact: true }).waitFor();
+      assert.equal(await remember.isChecked(), false, "a replacement request reusing the app, session and key must ask afresh");
+      await remember.check();
+      await page.evaluate(() => window.__boardChrome.channel("none"));
+      await queue.waitFor({ state:"hidden" });
+      await page.evaluate(() => window.__boardChrome.channel("waterfall"));
+      await review.click();
+      assert.equal(await remember.isChecked(), false, "a withdrawn request cannot leave a persistent grant selected");
+      await remember.check();
+      await button(queue, en ? "Always deny" : "始终拒绝").click();
+    }
+    await queue.waitFor({ state:"hidden" });
+    assert.deepEqual(await page.evaluate(() => window.__boardChrome.decisions), [{ answers: [{
+      id: kind === "plan" ? "plan-review" : "cua-app-access", selected: [kind === "plan" ? "Approve" : "Always deny"],
+    }] }]);
+  }
 
   for (const [surface,pane] of [["main",320],["side",320],["side",405]]) {
     await navigate(surface,pane);

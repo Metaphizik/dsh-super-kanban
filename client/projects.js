@@ -417,7 +417,9 @@ function LocalSourcesDialog({ paneBound = false, initial, connections, projects,
   };
   const endReview = () => { reviewRef.current = null; setReview(null); setError(""); };
   const close = () => {
-    if (pending.current) return;
+    // Initial browsing uses an existing connection. A pending readback
+    // must not trap the user here, while explicit writes still own the dialog.
+    if (pending.current && !firstBrowsePending.current) return;
     if (reviewRef.current) endReview();
     else onClose(scope);
   };
@@ -901,7 +903,7 @@ function LocalSourcesDialog({ paneBound = false, initial, connections, projects,
             h("span", { className: "sk-note-tiny", "aria-live": "polite" }, t("第 {0} 页", [Math.floor((preview.offset || 0) / 50) + 1])),
             h("button", { className: "sk-btn", type: "button", ref: nextPage, "data-sk-source-page": "next", disabled: busy || !preview.more,
               onClick: () => void run(() => loadPage({ offset: (preview.offset || 0) + 50 })) }, t("下一页"))) : null) : null),
-      h("div", { className: "sk-modal-foot" }, h("button", { type: "button", className: "sk-btn", disabled: busy, onClick: close }, initial.fromSettings ? t("返回看板设置") : t("关闭")),
+      h("div", { className: "sk-modal-foot" }, h("button", { type: "button", className: "sk-btn", disabled: busy && !firstBrowsePending.current, onClick: close }, initial.fromSettings ? t("返回看板设置") : t("关闭")),
         !importing && connection ? h("button", { type: "button", className: "sk-btn primary", disabled: busy,
           onClick: () => onBoard(scope) }, t("打开项目看板")) : null)));
 }

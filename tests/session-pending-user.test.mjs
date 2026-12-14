@@ -38,7 +38,7 @@ test("later human input cannot inherit prior completion, errors, interruptions o
   assert.equal(verdict({ users: [oldUser] }).status, "done");
 });
 
-function home(t, withModel) {
+function home(t, withModel, { ignoreAfterFirst = false } = {}) {
   const previous = process.env.DSH_HOME;
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "sk-pending-user-")); process.env.DSH_HOME = root;
   const id = "release-session", stamp = Date.now() - 30_000;
@@ -56,9 +56,12 @@ function home(t, withModel) {
   ]) append(type, seq, data);
   const state = createEmptyState(); Object.assign(state.settings, { autoScan: false, aiEnabled: withModel });
   createStore({ dshHome: root }).saveState(state);
+  let calls = 0;
   const ctx = { logger: { info() {}, warn() {} }, get(k) {
     if (k === "llm") return { listProviders: () => [{ id: "mock" }], async *stream() {
-      yield { type: "text-delta", index: 0, text: JSON.stringify({ tasks: [{ title: "Dashboard", status: "done", progress: 100 }] }) };
+      const result = ignoreAfterFirst && calls++ > 0 ? { ignore: true, tasks: [] }
+        : { tasks: [{ title: "Dashboard", status: "done", progress: 100 }] };
+      yield { type: "text-delta", index: 0, text: JSON.stringify(result) };
       yield { type: "usage", usage: { totalTokens: 7 } }; yield { type: "finish", reason: { kind: "stop" } };
     } };
     if (k === "agentDefaultModel") return { currentSelection: () => ({ provider: "mock", model: "fixture" }) };
@@ -132,4 +135,183 @@ test("legacy caches with a post-turn event reclassify once, without reopening an
   assert.equal(upgraded.id, first.id); assert.equal(upgraded.status, "in_progress"); assert.equal(upgraded.progress, null);
   assert.equal(JSON.parse(fs.readFileSync(f.cacheFile)).sessions[f.id].meta.pendingUserSeq, 8);
   assert.equal((await f.scan()).updatedAt, upgraded.updatedAt);
+});
+
+for (const withModel of [false, true]) test((withModel ? "model + fallback" : "rules") +
+  ": unfinished verification beats all checked boxes, survives restart and clears after a real follow-up", async t => {
+  const f = home(t, withModel);
+  const first = await f.scan();
+  assert.equal(first.status, "done");
+  f.append("user/message", 8, f.txt("补完真机验证。"));
+  f.append("turn/start", 9, {});
+  f.append("todo/write", 10, { todos: [{ content: "Prepare the build", status: "completed" }] });
+  f.append("assistant/message", 11, { message: f.txt("构建已完成，还没验证完。") });
+  f.append("turn/end", 12, { reason: { kind: "completed" } });
+  const check = card => {
+    assert.equal(card.status, "in_progress");
+    assert.equal(card.progress, null);
+    assert.equal(card.sessionContext.verificationPending, true);
+    assert.equal(card.completionBasis, null);
+    assert.ok(card.subtasks[0].done, "preserve the actual checklist");
+  };
+  check(await f.scan());
+  const review = async () => (await f.cmd("task.analyze", { id: first.id })).data.data;
+  const verdict = await review();
+  assert.equal(verdict.aiCalls, withModel ? 1 : 0);
+  check(verdict.task);
+  assert.match(verdict.task.ai.reason, /验证/);
+  const draft = (await f.cmd("task.continuePrompt", { id: first.id })).data.data;
+  assert.match(draft.prompt, /验证尚未完成/);
+  assert.match(draft.prompt, /通过、失败或无法验证/);
+  assert.doesNotMatch(draft.prompt, /进度 100%/);
+  f.restart();
+  check(await f.scan("full"));
+  f.append("user/message", 13, f.txt("继续验证"));
+  f.append("turn/start", 14, {});
+  f.append("todo/write", 15, { todos: [{ content: "Device check", status: "completed" }] });
+  f.append("assistant/message", 16, { message: f.txt("真机验证已通过。") });
+  f.append("turn/end", 17, { reason: { kind: "completed" } });
+  const complete = (await review()).task;
+  assert.equal(complete.status, "done");
+  assert.equal(complete.completionBasis, "session_todos");
+  assert.equal(complete.progress, 100);
+  assert.equal(complete.sessionContext.verificationPending, false);
+});
+
+test("a discussion cannot replace a bound checklist or progress, even after an explicit review", async t => {
+  const f = home(t, true);
+  f.append("user/message", 8, f.txt("Prepare a release and verify it"));
+  f.append("turn/start", 9, {});
+  f.append("todo/write", 10, { todos: [{ content: "Prepare", status: "completed" }, { content: "Verify", status: "pending" }] });
+  f.append("turn/end", 11, { reason: { kind: "completed" } });
+  const card = await f.scan();
+  assert.equal(card.status, "in_progress");
+  assert.equal(card.progress, 50);
+  f.append("user/message", 12, f.txt("只讨论测试失败后的发布策略，先不动手。"));
+  f.append("turn/start", 13, {});
+  f.append("todo/write", 14, { todos: [{ content: "Brainstorm", status: "completed" }] });
+  f.append("assistant/message", 15, { message: f.txt("可以分批发布。") });
+  f.append("turn/end", 16, { reason: { kind: "completed" } });
+  const assertSameWork = current => {
+    assert.equal(current.status, card.status);
+    assert.equal(current.progress, card.progress);
+    assert.deepEqual(current.subtasks, card.subtasks);
+  };
+  assertSameWork(await f.scan("full"));
+  const verdict = (await f.cmd("task.analyze", { id: card.id })).data.data;
+  assert.equal(verdict.aiCalls, 0);
+  assert.match(verdict.message, /讨论/);
+  assertSameWork(verdict.task);
+  f.restart();
+  assertSameWork(await f.scan());
+});
+
+test("new session todos do not turn into fake checkmarks on a manually accepted task", async t => {
+  const f = home(t, false);
+  const card = await f.scan();
+  const accepted = (await f.cmd("task.accept", { id: card.id })).data.data;
+  f.append("user/message", 8, f.txt("Please also verify staging."));
+  f.append("turn/start", 9, {});
+  f.append("todo/write", 10, { todos: [{ content: "New staging check", status: "pending" }] });
+  f.append("turn/end", 11, { reason: { kind: "completed" } });
+  for (const saved of [await f.scan(), (await f.cmd("task.analyze", { id: card.id })).data.data.task]) {
+    assert.equal(saved.status, "done");
+    assert.equal(saved.completionBasis, "user");
+    assert.equal(saved.acceptedAt, accepted.acceptedAt);
+    assert.deepEqual(saved.subtasks, accepted.subtasks);
+    assert.equal(saved.sessionContext.todoDone, 0);
+  }
+  const imported = (await f.cmd("task.importTodos", { id: card.id })).data.data;
+  assert.equal(imported.status, "in_progress");
+  assert.ok(imported.subtasks.some(item => item.text === "New staging check" && !item.done));
+});
+
+test("a completed earlier checklist cannot stand in for an unanswered part of a later request", async t => {
+  const f = home(t, true);
+  const original = await f.scan();
+  assert.equal(original.status, "done");
+  await f.cmd("settings.update", { patch: { aiEnabled: false } });
+  f.append("user/message", 8, f.txt("Also deliver the deployment notes."));
+  f.append("turn/start", 9, {});
+  f.append("assistant/message", 10, { message: f.txt("I will start on that next.") });
+  f.append("turn/end", 11, { reason: { kind: "completed" } });
+  const after = await f.scan();
+  assert.equal(after.status, "in_progress");
+  assert.equal(after.progress, null);
+  assert.deepEqual(after.subtasks, original.subtasks);
+  assert.equal(after.sessionContext.progressUnconfirmed, true);
+});
+
+test("a prior half-finished checklist remains readable without estimating a new request from it", async t => {
+  const f = home(t, false);
+  f.append("todo/write", 8, { todos: [
+    { content: "Prepare staging", status: "completed" }, { content: "Verify staging", status: "pending" },
+  ] });
+  f.append("turn/end", 9, { reason: { kind: "completed" } });
+  const original = await f.scan();
+  assert.equal(original.progress, 50);
+  f.append("user/message", 10, f.txt("Write a guide to the deployment process."));
+  f.append("turn/start", 11, {});
+  f.append("assistant/message", 12, { message: f.txt("I will start on that next.") });
+  f.append("turn/end", 13, { reason: { kind: "completed" } });
+  const after = await f.scan();
+  assert.equal(after.sessionContext.previousChecklist, true);
+  assert.equal(after.progress, null);
+  assert.deepEqual(after.subtasks, original.subtasks);
+  f.append("todo/write", 14, { todos: [{ content: "Write the guide", status: "pending" }] });
+  const fresh = await f.scan();
+  assert.ok(!fresh.sessionContext.previousChecklist);
+  assert.equal(fresh.progress, 0);
+});
+
+test("model ignore cannot keep a superseded automatic completion after the owner requests follow-up work", async t => {
+  const f = home(t, true, { ignoreAfterFirst: true });
+  const first = await f.scan();
+  assert.equal(first.completionBasis, "session_todos");
+  f.append("user/message", 8, f.txt("Also prepare the deployment guide."));
+  f.append("turn/start", 9, {});
+  f.append("assistant/message", 10, { message: f.txt("I will start on that next.") });
+  f.append("turn/end", 11, { reason: { kind: "completed" } });
+  const verdict = (await f.cmd("task.analyze", { id: first.id })).data.data;
+  assert.equal(verdict.aiCalls, 1);
+  assert.equal(verdict.task.status, "in_progress");
+  assert.equal(verdict.task.progress, null);
+  assert.equal(verdict.task.completionBasis, null);
+  assert.equal(verdict.engine, "rules");
+  f.restart();
+  const replay = await f.scan("full");
+  assert.equal(replay.status, "in_progress");
+  assert.equal(replay.progress, null);
+});
+
+test("fresh clipped plans measure all rows even between a follow-up request and turn end", async t => {
+  const f = home(t, false);
+  const first = await f.scan();
+  assert.equal(first.status, "done");
+  f.append("user/message", 8, f.txt("Verify the twenty target environments."));
+  const todos = Array.from({ length: 20 }, (_, i) => ({ content: "Target " + i, status: i ? "completed" : "pending" }));
+  f.append("todo/write", 9, { todos });
+  const current = await f.scan();
+  assert.equal(current.sessionContext.pendingUserSeq, 8);
+  assert.equal(current.sessionContext.todoCoverage, "clipped");
+  assert.equal(current.progress, 95);
+});
+
+test("releasing an accepted status lets a new plan reopen work while the model is offline", async t => {
+  const f = home(t, true);
+  const original = await f.scan();
+  await f.cmd("settings.update", { patch: { aiEnabled: false } });
+  const accepted = (await f.cmd("task.accept", { id: original.id })).data.data;
+  assert.equal(accepted.completionBasis, "user");
+  const restored = (await f.cmd("task.unlock", { id: original.id, fields: ["status"] })).data.data;
+  assert.equal(restored.status, "done");
+  f.append("user/message", 8, f.txt("Please also verify staging."));
+  f.append("turn/start", 9, {});
+  f.append("todo/write", 10, { todos: [{ content: "Verify staging", status: "pending" }] });
+  f.append("turn/end", 11, { reason: { kind: "completed" } });
+  const next = await f.scan();
+  assert.equal(next.status, "in_progress");
+  assert.equal(next.completionBasis, null);
+  assert.equal(next.subtasks[0].done, false);
+  assert.equal(next.progress, 0);
 });

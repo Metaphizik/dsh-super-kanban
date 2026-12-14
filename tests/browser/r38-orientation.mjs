@@ -109,8 +109,14 @@ export async function verifyOrientation(page, url, fixture, language) {
     assert.ok(await manage.isEnabled()); await manage.click();
     const binding=sourceModal.locator(".sk-source-conn-card").first(); await binding.waitFor();
     assert.ok(await binding.getByRole("checkbox").first().isDisabled()); assert.ok(await by(binding,"button","断开连接").isDisabled());
-    readbackGate.resolve(); await binding.locator("input:not(:disabled)").first().waitFor();
-    assert.equal(await manage.getAttribute("aria-pressed"),"true");
+    if (language === "en") {
+      assert.ok(await by(sourceModal,"button","关闭").isEnabled());
+      await page.keyboard.press("Escape");
+      await sourceModal.waitFor({state:"hidden"});
+    } else {
+      readbackGate.resolve(); await binding.locator("input:not(:disabled)").first().waitFor();
+      assert.equal(await manage.getAttribute("aria-pressed"),"true");
+    }
   } finally { readbackGate.resolve(); await page.unroute(endpoint,armAfterPreview); await page.unroute(stateRoute,delayState); }
   assert.deepEqual(crashes,[]);
 }

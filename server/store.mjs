@@ -810,13 +810,16 @@ export function createStore({ dshHome, logger } = {}) {
     fs.mkdirSync(backupsDir, { recursive: true, mode: 0o700 });
   }
 
-  function backupCorrupt(file, error, label = "corrupt") {
+  function backupCorrupt(file, label = "corrupt") {
     try {
       ensureDirs();
       const stamp = new Date().toISOString().replace(/[:.]/g, "-");
       const target = path.join(backupsDir, `${path.basename(file)}.${stamp}.${label}`);
       fs.renameSync(file, target);
-      log.warn?.(`[super-kanban] store file moved to ${target}: ${String(error?.message || error)}`);
+      // JSON parser errors can quote the damaged document. Log only the
+      // recovery location, and keep logger failures out of backup decisions.
+      try { log.warn?.(`[super-kanban] store file moved to backups/${path.basename(target)}`); }
+      catch { /* optional host logger */ }
       const backups = fs
         .readdirSync(backupsDir)
         .filter((name) => /\.(corrupt|v1|migrate-failed)$/.test(name))
@@ -829,8 +832,9 @@ export function createStore({ dshHome, logger } = {}) {
         }
       }
       return true;
-    } catch (backupError) {
-      log.warn?.(`[super-kanban] could not back up ${file}: ${String(backupError?.message || backupError)}`);
+    } catch {
+      try { log.warn?.(`[super-kanban] could not back up ${path.basename(file)}`); }
+      catch { /* optional host logger */ }
       return false;
     }
   }
@@ -865,7 +869,7 @@ export function createStore({ dshHome, logger } = {}) {
       if (!isRecord(data)) throw new Error("not-an-object");
       return { data, error: null };
     } catch (error) {
-      return { data: fallback, error, blocked: !guardedBackup(file, () => backupCorrupt(file, error)) };
+      return { data: fallback, error, blocked: !guardedBackup(file, () => backupCorrupt(file)) };
     }
   }
 
@@ -946,7 +950,7 @@ export function createStore({ dshHome, logger } = {}) {
         }
       } catch (error) {
         // Migration must never brick the board: back up and rebuild.
-        stateWriteBlocked = version > STORE_VERSION || !guardedBackup(stateFile, () => backupCorrupt(stateFile, error, "migrate-failed"));
+        stateWriteBlocked = version > STORE_VERSION || !guardedBackup(stateFile, () => backupCorrupt(stateFile, "migrate-failed"));
         state = createEmptyState();
         repairedState ||= !stateWriteBlocked;
         diagnostics.push({ kind: "migrate", message: t("迁移失败，已备份并重建：{0}", [String(error?.message || error)]) });

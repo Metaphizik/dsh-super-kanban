@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import vm from "node:vm";
 import { execFileSync } from "node:child_process";
 import { checkPinnedPackage } from "../scripts/release.mjs";
 import { runCheckDocs } from "../scripts/check-docs.mjs";
@@ -12,6 +13,26 @@ function temporary(t) {
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   return dir;
 }
+
+test("market page takes the package version and supported DSH builds from the same release", async () => {
+  const html = fs.readFileSync(new URL("../docs/index.html", import.meta.url), "utf8");
+  const latest = { version: "3.2.1", engines: { dsh: ">=1.1.0 <2.0.0-0 || 2.0.0-rc.2" } };
+  const index = { plugins: [
+    { name: "another", versions: [{ version: "9.9.9" }] },
+    { name: "dsh-super-kanban", versions: [latest] },
+  ] };
+  const range = {}, current = {}, npm = { getAttribute: () => "npm" };
+  const document = {
+    getElementById: id => ({ "index-version": current, "dsh-range": range, "demo-player": { addEventListener() {} } })[id],
+    querySelectorAll: selector => selector === "[data-latest-version]" ? [npm] : [],
+  };
+  assert.match(html, /id="dsh-range"/);
+  const script = html.match(/<script>([\s\S]*?)<\/script>/)[1];
+  await vm.runInNewContext(script, { document, fetch: async () => ({ ok: true, json: async () => index }) });
+  assert.equal(range.textContent, latest.engines.dsh);
+  assert.equal(current.textContent, "当前版本 " + latest.version);
+  assert.equal(npm.textContent, "dsh-super-kanban@" + latest.version);
+});
 
 test("market pin and release require identical installed code, not identical repository trees", t => {
   const cwd = temporary(t);

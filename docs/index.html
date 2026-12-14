@@ -76,7 +76,7 @@
           在 DSH 里管理会自动更新的项目和任务。查看运行中的会话和待处理请求，排定任务日期，追溯并验收交付物。
         </p>
         <p class="muted" style="margin: 10px 0 0">
-          要求 DSH <code>&gt;= 0.2.1-rc.5 &lt; 0.3.0</code> · Node.js <code>&gt;= 22.19.0</code>（DSH 自带）· 零第三方依赖 · 无遥测
+          兼容 DSH <code id="dsh-range">详见安装指南</code> · 插件要求 Node.js <code>&gt;= 22.19.0</code>（桌面版自带）· 零第三方运行时依赖 · 无遥测
         </p>
         <div class="actions">
           <a class="primary button" href="#demo">播放产品演示</a>
@@ -120,7 +120,7 @@
         <ul class="features">
           <li><strong>多个工具，同一项目（本机会话预览）</strong><span>打开项目先看 DSH 进展、自动研判和待处理。按目录接入 Codex、OpenCode，浏览会话并建卡或关联。Claude Code、WorkBuddy、Antigravity 为实验适配。</span></li>
           <li><strong>项目与归属</strong><span>自建项目可跨工作区收纳任务，记备注、设到期日。卡片和详情以「工作区 › 项目」显示归属。</span></li>
-          <li><strong>实时会话状态</strong><span>筛出运行中的任务。会话结束后，增量扫描可更新卡片和交付证据。</span></li>
+          <li><strong>进度与状态保护</strong><span>筛选运行中的会话。验证没做完时保留待验证提示。手动改列就会固定状态，也可随时恢复自动判断。</span></li>
           <li><strong>快聊</strong><span>连续追问，或写提示词、解释、总结、润色、中英翻译。回答可放入会话输入框或存为任务，记录只留在当前窗口。</span></li>
           <li><strong>看板内知情审批</strong><span>在全局、右侧、详情抽屉与悬浮看板直接查看完整命令、工作目录或方案正文并就地允许、拒绝或批准方案，也随时保留直达会话入口。</span></li>
           <li><strong>AI 模型可选</strong><span>工具栏直接切换模型，研判、润色和快聊共用选择。不可用时扫描使用本地规则。</span></li>
@@ -249,9 +249,11 @@
           return response.json();
         })
         .then(index => {
-          const plugin = (index.plugins || [])[0];
-          const version = plugin && plugin.versions && plugin.versions[0] && plugin.versions[0].version;
+          const latest = index.plugins?.find(plugin => plugin.name === "dsh-super-kanban")?.versions?.[0];
+          const version = latest?.version;
           if (!version) return;
+          const range = document.getElementById("dsh-range");
+          if (range && latest.engines?.dsh) range.textContent = latest.engines.dsh;
           const target = document.getElementById("index-version");
           if (target) target.textContent = "当前版本 " + version;
           for (const el of document.querySelectorAll("[data-latest-version]")) {

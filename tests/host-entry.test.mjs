@@ -10,8 +10,18 @@ import os from "node:os";
 import path from "node:path";
 
 import { apply, name } from "../index.mjs";
+import { resolveBoardHome } from "../server/service.mjs";
 
 const API_PREFIX = "/super-kanban/api";
+
+test("board storage resolves the same DSH_HOME overrides as the host", () => {
+  const home = path.resolve("synthetic-home");
+  for (const entry of [undefined, "", "   "]) assert.equal(resolveBoardHome(entry, home), path.join(home, ".dsh"));
+  assert.equal(resolveBoardHome("~", home), home);
+  for (const value of ["~/custom", "~\\custom"]) assert.equal(resolveBoardHome(value, home), path.join(home, "custom"));
+  assert.equal(resolveBoardHome("relative", home), path.resolve("relative"));
+  assert.equal(resolveBoardHome(home), home);
+});
 
 class MockResponse {
   constructor() {
@@ -35,14 +45,14 @@ class MockResponse {
 }
 
 function fakeCtx(admit) {
-  const captured = { disposers: [] };
+  const captured = { disposers: [], warnings: [] };
   const connection = { admit };
   const track = (value) => {
     if (typeof value === "function") captured.disposers.push(value);
     return value;
   };
   const ctx = {
-    logger: { info() {}, warn() {} },
+    logger: { info() {}, warn(message) { captured.warnings.push(message); } },
     effect(fn) {
       return track(fn());
     },
@@ -187,10 +197,12 @@ test("non-owner peers are rejected with 403 before touching the service", async 
 
 test("a throwing admission probe fails closed with 403 and no rejected promise", async (t) => {
   const { captured } = setup(t, () => {
-    throw new Error("connection unavailable");
+    throw new Error("connection unavailable: sensitive-admission-detail");
   });
   const { status, json } = await callHandler(captured.registered);
   assert.equal(status, 403);
+  assert.ok(captured.warnings.some(message => message.includes("admission failed")));
+  assert.doesNotMatch(JSON.stringify([json, captured.warnings]), /sensitive-admission-detail/);
   assert.equal(json.ok, false);
   assert.equal(json.error, "unauthorized");
   assert.match(json.message, /持有者/);

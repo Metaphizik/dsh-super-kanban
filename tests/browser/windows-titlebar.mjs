@@ -148,6 +148,18 @@ export async function verifyWindowCaption(page, fixture) {
   await page.evaluate(() => document.documentElement.removeAttribute("data-fullscreen"));
   await aboveCap(tools);
   await tools.getByRole("button",{name:"收起悬浮看板"}).click(); await aboveCap(entry);
+  // Closing the panel can leave the pointer over the launcher. Test the
+  // completed hover transform explicitly, independent of frame timing.
+  await entry.hover();
+  await entry.evaluate(node => { for (const animation of node.getAnimations()) animation.finish(); });
+  await aboveCap(entry);
+  const badge = entry.locator(".sk-float-count");
+  await aboveCap(badge);
+  await page.mouse.down();
+  await page.mouse.move(750, 20, { steps: 4 });
+  await page.locator(".sk-float-trigger.is-dragging").waitFor();
+  await aboveCap(entry); await aboveCap(badge);
+  await page.mouse.up();
   // A normal stored bottom offset remains draggable; do not pin every Windows
   // entry to the top boundary just to avoid its caption buttons.
   await go("float&offset=40"); await entry.waitFor();

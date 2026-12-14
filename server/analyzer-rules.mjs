@@ -7,7 +7,7 @@ import { t } from "./i18n.mjs";
  * Rules are intentionally conservative: they must produce a useful board even
  * when the model is disabled, over quota, or offline.
  */
-import { CASUAL_MESSAGES, clip, currentTurnEnd, extractArtifacts, extractSubtasks, turnOutcome } from "./sessions.mjs";
+import { CASUAL_MESSAGES, clip, currentTurnEnd, extractArtifacts, extractSubtasks, latestOwnerIntentSeq, turnOutcome } from "./sessions.mjs";
 
 export const STATUSES = ["backlog", "in_progress", "blocked", "done"];
 export const PRIORITIES = ["P0", "P1", "P2", "P3"];
@@ -166,11 +166,76 @@ export function pendingUserSequence(parsed) {
   return 0;
 }
 
-function inferStatus(parsed) {
+// Use only explicit statements from the current request/reply. A quoted
+// example, a hypothetical failure or an old turn is not a verification result.
+const PHASE_ONLY = /(?:只|仅)(?:完成了?|做了?)(?:第.{1,3})?(?:阶段|部分|一步)|(?:整体|全部|任务)(?:还|仍|尚)?(?:未完成|没(?:有)?完成)|(?:尚未|还没)(?:全部|整体)完成|\b(?:only (?:the )?(?:first )?(?:phase|stage|step) (?:\d+ )?(?:is )?(?:complete|done)|work remains|task is (?:still )?(?:incomplete|unfinished))\b/i;
+const CHECK_MISSING = /(?:未能|没能|没(?:有)?|未|无法|不能|待|仍需|还需|还要|(?<!不)需要)(?:实际|全部|最终|做|完成|进行|执行|跑|过|完|通过|重新|进一步|补充|补做|手动|人工|用户|在|本地|上线|真机|上|端到端|集成|单元|回归|任何|的|[ \t]){0,7}(?:验证|测试|回归|验收|联调|核验|自测|复测|测完)/;
+const CHECK_OPEN = /(?:验证|测试|回归|验收|联调|核验|自测|复测)(?:工作|结果|环节|阶段|还|仍|[ \t]){0,4}(?:尚未|暂未|(?:没(?:有)?|未)(?:跑|做|完成|通过|结束|测完|过|完)|失败|不通过|待确认|在进行|进行中|正在|在跑)/;
+const CHECK_MISSING_EN = /\b(?:not|never|yet to|still need to|unable to|haven['’]t|hasn['’]t|didn['’]t|couldn['’]t|can['’]t|no)\s+(?:(?:yet|been|fully|finish(?:ed)?|run|the|any|all|manual|end-to-end|regression|integration|unit)\s+){0,6}(?:tested|testing|verified|verify|verification|validated?|validation|tests?)\b/i;
+const CHECK_OPEN_EN = /\b(?:tests?|testing|verification|validation|checks?|qa)\s+(?:(?:has|have|is|are|was|were|still|remains?|not yet|partially)\s+){0,4}(?:pending|incomplete|outstanding|remaining|running|in progress|failed|failing|not (?:been |yet )?(?:run|passed|complete|finished|done|tested)|haven['’]t|hasn['’]t|weren['’]t|wasn['’]t)\b/i;
+const VERIFIED = /(?:验证|测试|回归|验收|联调|核验|自测|复测)(?:现已|全部|均已|已|都|均|成功|[ \t]){0,4}(?:通过|完成|成功)|\b(?:verified successfully|all tests (?:have )?pass(?:ed)?|verification (?:is )?complete)\b/i;
+
+function currentStatements(text) {
+  const prose = text.slice(-2400).replace(/\x60{3}[\s\S]*?(?:\x60{3}|$)|"[^"\n]*"|“[^”\n]*”|「[^」\n]*」|\x60[^\x60\n]*\x60/g, "");
+  return prose.replace(/^\s*>[^\n]*/gm, "").replace(/\*+/g, "")
+    .split(/[。！？!?\n；;，,]|\.(?=\s|$)|(?:但是|现在|目前)|\b(?:but|now|however)\b/i)
+    .filter(clause => !/^\s*(?:如果|假如|若|例如|if\b|when\b|for example\b)/i.test(clause));
+}
+
+function verificationState(clauses) {
+  let state = null;
+  for (const clause of clauses) {
+    const body = clause
+      .replace(/(?:没有|没|未发现|无)(?:任何)?(?:测试|验证)(?:失败|不通过|问题)|\bno tests? fail(?:ed|ures?)?\b/gi, "");
+    if (CHECK_MISSING.test(body) || CHECK_OPEN.test(body) || CHECK_MISSING_EN.test(body) || CHECK_OPEN_EN.test(body)) {
+      // Only an explicitly historical failure can be superseded by a later
+      // success in this message. An outstanding check still wins over a pass.
+      if (!/^\s*(?:之前|此前|起初|原先|上次|previously\b|earlier\b|initially\b)/i.test(body)) return false;
+      state = false;
+      continue;
+    }
+    if (VERIFIED.test(body)) state = true;
+  }
+  return state;
+}
+
+const DISCUSS = /^(?:请|先|我们|只|就|暂时|仅|来|一起|想|[ \t])*(?:讨论|探讨|聊一下|聊聊|头脑风暴)|(?:只聊|仅讨论|先不(?:动手|实施|实现|写代码|改代码)|不要(?:动手|实施|实现|写代码|改代码))|^(?:please |let['’]s |can we |could we |just |only |first )*(?:discuss|brainstorm|talk (?:about|through))\b|\b(?:discussion only|no (?:implementation|changes|code) (?:yet|please))\b/i;
+const REQUEST_OUTPUT = /(?:请|帮我|并|再|后|直接|需要|务必|最后|然后|顺便|给我|同时|，|。|、)\s*(?:动手|实现|实施|修改|修复|写出?|整理|输出|给出|生成|提供|交付|提交|做成|跑|执行|验证|创建)|(?:给我|给出|输出|交付|撰写|整理成|生成)(?:一份|一个)?[^，。！？\n]{0,10}(?:报告|方案|清单|文档|意见|建议)|\b(?:and|then|please|also|to)\s+(?:write|produce|deliver|draft|prepare|create|implement|fix|submit|provide|return|summari[sz]e|run)\b/i;
+
+function discussionRequest(text) {
+  return DISCUSS.test(text) && !REQUEST_OUTPUT.test(text.replace(/(?:不要|不用|别|不需要|暂不)(?:实施|实现|修改|动手|写代码)|\b(?:do not|don['’]t|how to)\s+(?:write|implement|fix|create)/gi, ""));
+}
+
+export function progressSignals(parsed) {
+  const intent = latestOwnerIntentSeq(parsed);
+  const floor = Math.max(intent, parsed.turnStarts?.at(-1)?.seq ?? 0);
+  const owner = parsed.users?.findLast(item => item.seq === intent);
+  const request = owner?.text?.trim() || "";
+  const last = parsed.assistants?.findLast(item => item.seq > floor && item.text);
+  const reply = last?.text || "";
+  const receipt = parsed.toolResults?.findLast(item => item.callSeq > floor && item.nodeReport);
+  const statements = currentStatements(reply);
+  const replyCheck = verificationState(statements);
+  // A single successful command cannot discharge a pending integration check.
+  const verificationPending = receipt?.nodeReport?.outcome === "reported-fail" ||
+    replyCheck === false || (replyCheck === null && verificationState(currentStatements(request)) === false);
+  const partialWork = statements.some(clause => PHASE_ONLY.test(clause));
+  // A read-only design conversation can contain tool reads and a completed
+  // planning checklist. A requested review or report is a task in its own right.
+  const discussionTurn = !owner?.images && discussionRequest(request) &&
+    !parsed.deliverables?.some(item => item.seq > floor) &&
+    !parsed.toolCalls?.some(item => item.seq > floor && /^(?:write|edit|apply_patch)$/.test(item.name));
+  const discussionOnly = discussionTurn && !parsed.goal?.text && !parsed.deliverables?.length &&
+    parsed.users.every(item => !item.images && (!isOwnerInput(item) || CASUAL_MESSAGES.test(item.text) || discussionRequest(item.text.trim())));
+  return { verificationPending, partialWork, discussionTurn, discussionOnly };
+}
+
+export function inferStatus(parsed) {
   const lastTodo = parsed.todoSnapshots[parsed.todoSnapshots.length - 1] || null;
   const lastTurnStartSeq = parsed.turnStarts[parsed.turnStarts.length - 1]?.seq ?? 0;
   const pendingUserSeq = pendingUserSequence(parsed);
-  const todoFresh = Boolean(lastTodo && lastTodo.seq > Math.max(lastTurnStartSeq, pendingUserSeq));
+  const lastIntentSeq = latestOwnerIntentSeq(parsed);
+  const todoFresh = Boolean(lastTodo && lastTodo.seq > Math.max(lastTurnStartSeq, lastIntentSeq));
   const todoCounts = lastTodo
     ? lastTodo.todos.reduce(
         (counts, todo) => {
@@ -186,6 +251,7 @@ function inferStatus(parsed) {
   const pendingTodos = todoCounts.pending + todoCounts.inProgress;
   const daysIdle = parsed.lastActivityAt > 0 ? (Date.now() - parsed.lastActivityAt) / DAY : 999;
   const lastTurnEnd = currentTurnEnd(parsed);
+  const { verificationPending, partialWork, discussionTurn } = progressSignals(parsed);
 
   let status;
   let reason;
@@ -194,14 +260,17 @@ function inferStatus(parsed) {
   let staleCompleted = false;
   const stale = daysIdle > STALE_SESSION_DAYS;
   const latestAssistant = parsed.assistants.at(-1);
-  const latestReply = !pendingUserSeq || latestAssistant?.seq > pendingUserSeq ? latestAssistant?.text || "" : "";
+  const latestReply = !lastIntentSeq || latestAssistant?.seq > lastIntentSeq ? latestAssistant?.text || "" : "";
   // Strip polite sign-off clauses like "如有问题请告知" so routine closings do not trigger waiting_user.
   const replyTail = latestReply
     .slice(-600)
     .replace(/(?:如(?:有|需)[^。！？!?\n]{0,18}|如果(?:你|您)?(?:有|需要|还有)[^。！？!?\n]{0,18})请(?:随时)?(?:告知|说明|联系|告诉我|反馈)/g, "")
     .replace(/\b(?:if you (?:have|need)[^.!?\n]{0,40},?\s*)?please let me know\b/gi, "");
   const requestsDecision = /(?:请(?:先)?(?:确认|选择|提供|告知|决定)|等待(?:你|用户)(?:确认|选择|回复)|(?:please|could you) (?:confirm|choose|provide|clarify))/i.test(replyTail);
-  if (parsed.isLive) {
+  if (discussionTurn) {
+    status = "backlog";
+    reason = t("本轮仅讨论方案，未计入任务进度");
+  } else if (parsed.isLive) {
     status = "in_progress";
     reason = t("会话仍在进行中（最后一轮尚未结束）");
   } else if (pendingUserSeq) {
@@ -226,7 +295,11 @@ function inferStatus(parsed) {
       : ["aborted", "interrupted"].includes(lastTurnEnd.kind) ? (stale ? t("最后一轮被中止且已多日无活动") : t("最后一轮被中止"))
       : t("会话没有完整的轮次结束标记");
     attention = stale ? null : "interrupted";
-  } else if (parsed.goal?.status === "done") {
+  } else if (verificationPending || partialWork) {
+    status = stale || parsed.goal?.status === "paused" ? "backlog" : "in_progress";
+    attention = stale ? null : requestsDecision ? "waiting_user" : "review";
+    reason = verificationPending ? t("验证尚未完成，暂不判定任务完成") : t("本轮已结束，任务完成情况待确认");
+  } else if (parsed.goal?.status === "done" && !(todoFresh && (lastTodo.incomplete || pendingTodos))) {
     status = "done";
     completionBasis = "session_goal";
     reason = t("DSH 会话目标已标记完成");
@@ -266,6 +339,13 @@ function inferStatus(parsed) {
     reason,
     attention,
     completionBasis,
+    verificationPending,
+    // Automatic updates and explicit checklist imports must agree, including
+    // when no new todo/write accompanied a follow-up or a partial delivery.
+    progressUnconfirmed: !completionBasis && (partialWork ||
+      (todoCounts.total > 0 && (lastTodo.seq < lastIntentSeq || !pendingTodos))),
+    partialWork,
+    discussionTurn,
     staleCompleted,
     todoCounts,
     todoFresh,
@@ -373,7 +453,8 @@ function errorIssues(parsed, decision, limit = 4) {
 
 function buildNextSteps(parsed, decision) {
   const steps = [];
-  if (decision.lastTodo && decision.status !== "done" && (!decision.pendingUserSeq || decision.todoFresh)) {
+  if (decision.verificationPending) steps.push(t("补齐验证并核对结果"));
+  if (decision.todoFresh && decision.status !== "done") {
     for (const todo of decision.lastTodo.todos) {
       if (todo.status !== "completed") steps.push(todo.content);
       if (steps.length >= 5) break;
@@ -449,7 +530,7 @@ function buildKeyFacts(parsed, { goalText, subtasks, issues, artifacts, decision
   if (artifacts.length > 0) {
     push("artifact", t("产出产物 {0} 个：{1}", [artifacts.length, artifacts.map((item) => item.name).slice(0, 3).join("、")]), artifacts[0].seq);
   }
-  if (decision.lastTodo && !decision.lastTodo.incomplete && subtasks.length === 0) {
+  if (decision.todoFresh && decision.lastTodo.todos.length && !decision.lastTodo.incomplete && subtasks.length === 0) {
     const todos = decision.lastTodo.todos;
     const completed = todos.filter((todo) => todo.status === "completed").length;
     push("progress", t("待办完成 {0}/{1}", [completed, todos.length]), decision.lastTodo.seq);
@@ -489,9 +570,14 @@ export function isSmallForAutoAi(parsed, meta) {
   }
   if (!hasWork) return true;
   if (longRequest || meta.eventCount >= 60 || meta.deliverableCount || meta.errorCount) return false;
-  // parseEvents deduplicates actual and assistant-embedded tool calls by ID;
-  // tool result bodies are deliberately not evidence of a substantive answer.
-  return !(parsed.toolCalls?.length >= 3 || parsed.assistants?.some(message => message.text?.length >= 600));
+  // A completed call ID may be reused. Keep every receipt for attribution,
+  // but do not let repeated IDs or long tool outputs trigger model spending.
+  const ids = new Set();
+  for (const { callId } of parsed.toolCalls || []) {
+    if (typeof callId === "string" && callId.trim()) ids.add(callId);
+    if (ids.size >= 3) return false;
+  }
+  return !parsed.assistants?.some(message => message.text?.length >= 600);
 }
 
 /** Classify only whole conversations composed of recognizable social messages. */
@@ -520,15 +606,16 @@ export function analyzeSessionRules(parsed, { workspaceTitle = null, workspacePa
   const priority = inferPriority(parsed, status);
   const issues = [...errorIssues(parsed, decision), ...negativeFeedbackIssues(parsed, decision)].slice(0, 3);
   const nextSteps = buildNextSteps(parsed, decision).slice(0, 3);
-  const milestones = buildMilestones(decision);
+  const milestones = decision.discussionTurn ? [] : buildMilestones(decision);
   const title = parsed.title;
   const goal = pickGoal(parsed);
   const tags = deriveTags(parsed, workspaceTitle);
   const confidence = buildConfidence(parsed, decision);
   const reason = buildReason(parsed, decision);
-  const subtasks = extractSubtasks(parsed);
+  const subtasks = decision.discussionTurn ? [] : extractSubtasks(parsed);
   const artifacts = extractArtifacts(parsed, { workspacePath: workspacePath || parsed.session?.cwd });
   const progress =
+    decision.discussionTurn || (status !== "done" && !decision.pendingTodos) ||
     (decision.lastTodo?.incomplete && status !== "done") || (decision.pendingUserSeq && !decision.todoFresh) ? null :
     status === "done"
       ? 100
@@ -537,7 +624,7 @@ export function analyzeSessionRules(parsed, { workspaceTitle = null, workspacePa
         : subtasks.length > 0
           ? clamp(Math.round((subtasks.filter((subtask) => subtask.done).length / subtasks.length) * 100), 0, 100)
           : inferProgress(parsed, decision);
-  const keyFacts = buildKeyFacts(parsed, { goalText: goal, subtasks, issues, artifacts, decision });
+  const keyFacts = decision.discussionTurn ? [] : buildKeyFacts(parsed, { goalText: goal, subtasks, issues, artifacts, decision });
 
   const evidenceSource = parsed.evidence;
   const evidence = (evidenceSource || []).map((item) => ({
@@ -581,6 +668,10 @@ export function analyzeSessionRules(parsed, { workspaceTitle = null, workspacePa
       reason,
       attention: decision.attention,
       completionBasis: decision.completionBasis,
+      verificationPending: decision.verificationPending,
+      progressUnconfirmed: decision.progressUnconfirmed,
+      partialWork: decision.partialWork,
+      discussionTurn: decision.discussionTurn,
       pendingUserSeq: decision.pendingUserSeq,
       staleCompleted: decision.staleCompleted,
       daysIdle: decision.daysIdle,
@@ -840,8 +931,23 @@ export function normalizeAnalysis(raw, parsed, { engine = "llm", model = null } 
 export function trustedAnalysis(analysis, options, previous = null) {
   const rules = options.rules?.tasks?.[0];
   if (!rules || options.engine !== "llm") return analysis;
+  if (rules.discussionTurn || rules.verificationPending || rules.partialWork) {
+    // An invented all-green checklist or key fact can override even a
+    // corrected percentage in the UI. Use the same source for all of them.
+    return { ...analysis, status: rules.status, attention: rules.attention, completionBasis: null,
+      progress: rules.progress, reason: rules.reason, confidence: rules.confidence,
+      subtasks: rules.subtasks, milestones: rules.milestones, nextSteps: rules.nextSteps, keyFacts: rules.keyFacts,
+      supplied: { ...analysis.supplied, status: true, progress: true, subtasks: true, nextSteps: true } };
+  }
+  if (!rules.completionBasis) {
+    // Percentage estimates must not invent a denominator. Pending suggestions
+    // are useful, but positive checklist evidence must come from the source.
+    analysis = { ...analysis, progress: rules.progress ?? null,
+      subtasks: analysis.subtasks?.filter(item => !item.done),
+      keyFacts: analysis.keyFacts?.filter(item => item.kind !== "progress" || rules.keyFacts?.some(f => f.id === item.id)) };
+  }
   const missingStatus = analysis.supplied?.status === false;
-  const nativeCompletion = ["session_todos", "session_goal"].includes(previous?.completionBasis);
+  const nativeCompletion = ["session_todos", "session_goal", "history_completed"].includes(previous?.completionBasis);
   const withdrawn = nativeCompletion && !rules.completionBasis;
   const mustReopen = rules.pendingUserSeq || (options.context?.sessionContext?.todoCoverage === "partial" && !rules.completionBasis);
   // A failed turn or explicit pause outranks model suggestions. If the model
@@ -859,23 +965,9 @@ export function trustedAnalysis(analysis, options, previous = null) {
   if (analysis.status !== "done" || rules.completionBasis) {
     return { ...analysis, attention: analysis.status === "done" ? null : rules.attention, completionBasis: rules.completionBasis };
   }
-  if (rules.staleCompleted) {
-    return {
-      ...analysis,
-      status: "done",
-      progress: 100,
-      attention: null,
-      completionBasis: "history_completed",
-    };
-  }
-  if (Number(rules.daysIdle) > STALE_SESSION_DAYS) {
-    return {
-      ...analysis,
-      status: "backlog",
-      progress: rules.progress,
-      attention: rules.attention ?? null,
-      completionBasis: null,
-    };
+  if (rules.staleCompleted || Number(rules.daysIdle) > STALE_SESSION_DAYS) {
+    return { ...analysis, status: "backlog", progress: rules.progress, attention: null,
+      reason: t("会话已沉寂，缺少完成依据"), completionBasis: null };
   }
   return {
     ...analysis,
@@ -883,6 +975,6 @@ export function trustedAnalysis(analysis, options, previous = null) {
     progress: rules.progress,
     attention: rules.attention || "review",
     completionBasis: null,
-    reason: t("{0}；等待完成依据", [analysis.reason || t("AI 建议完成")]),
+    reason: t("{0}；等待完成依据", [rules.reason || t("AI 建议完成")]),
   };
 }

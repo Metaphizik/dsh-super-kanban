@@ -101,6 +101,12 @@ function modelNameOf(provider, model) {
   return (hit && hit.name) || modelId;
 }
 
+// Never send credentials, catalog metadata, or an unavailable route with a command.
+function expectedModelRoute(settings, route, budgetEmpty = false) {
+  return settings?.aiEnabled && route?.ok && !budgetEmpty
+    ? { provider: route.provider, model: route.model } : null;
+}
+
 /** 「provider 显示名 / model 显示名」；provider 缺失时只给 model（旧任务样式）。 */
 function modelLabel(provider, model) {
   const providerId = textOf(provider);

@@ -8,6 +8,10 @@ export const MAX_SESSION_READS = 9; // one active and at most eight queued
 const serviceError = (code) => Object.assign(new Error(code), { code });
 const unavailable = () => serviceError("session-read-unavailable");
 
+// Cold/invalid segment rows shadow legacy files and are omitted individually.
+// Verified rows remain usable, but an absent row is never an offline fallback.
+export const knownSessionRowsUsable = result => result.complete || (result.segmented && !result.inaccessible);
+
 function readPage(source, meta, after, limit) {
   const parsed = source.loadParsed(meta);
   return {
@@ -31,21 +35,21 @@ function readPage(source, meta, after, limit) {
 function liveReviewSource(source, id) {
   const result = source.discover({ verifyUniqueId: id });
   const meta = result.sessions.find(row => row.id === id);
-  if (!result.complete || result.duplicateId || !meta || meta.parentSession || meta.delegationDepth > 0) return null;
+  if (!knownSessionRowsUsable(result) || result.duplicateId || !meta || meta.parentSession || meta.delegationDepth > 0) return null;
   const parsed = source.loadParsed(meta);
   // Unlike destructive native archive advice, older flat/ID-less headers
   // remain usable when a unique row and human message agree. A contradictory
   // header, partial decode, or unresolved source must never create an alert.
   if (parsed.diagnostics.length || (parsed.archiveHeader.id != null && parsed.archiveHeader.id !== id) ||
       !parsed.users.length || parsed.parentSession || parsed.delegationDepth > 0 || parsed.session.origin === "subagent" ||
-      parsed.delegatedTask || parsed.sigKey !== meta.sigKey || source.fileSigKey(meta.file) !== parsed.sigKey) return null;
+      parsed.delegatedTask || parsed.sigKey !== meta.sigKey || source.fileSigKey(meta.file, id) !== parsed.sigKey) return null;
   return { file: meta.file, workspaceId: meta.workspaceId, sigKey: parsed.sigKey };
 }
 
 if (!isMainThread && workerData?.sessionReads) {
   // Polling one session reuses its parse. loadParsed re-stats the real file
   // and validates metadata/language; a changed log or projection is re-read.
-  const source = createSessionSource({ dshHome: workerData.home, parsedCacheLimit: workerData.parsedCacheLimit || 1 });
+  const source = createSessionSource({ dshHome: workerData.home, parsedCacheLimit: workerData.parsedCacheLimit ?? 1 });
   parentPort.on("message", ({ task, language }) => runWithLanguage(language, () => {
     try {
       let value;

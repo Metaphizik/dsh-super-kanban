@@ -1,7 +1,8 @@
 import { t } from "./i18n.mjs";
 import { randomUUID } from "node:crypto";
 import { badRequest, conflict, json, readBody } from "./http.mjs";
-import { modelFailureAdvice, streamOnce } from "./native-llm.mjs";
+import { assistantMessage, modelFailureAdvice, streamOnce } from "./native-llm.mjs";
+import { assertExpectedRoute } from "./ai-route.mjs";
 
 const INPUT_LIMIT = 4000;
 const ANSWER_LIMIT = 12_000;
@@ -92,29 +93,18 @@ export function createQuickChat({ llmService, resolveAiRoute, cleanupGraceMs = 3
     if (draining.size >= 2) throw conflict(t("模型连接未能释放，请检查模型服务或重启 DSH 后重试"));
     const llm = llmService();
     const route = resolveAiRoute(llm);
-    if (!route.ok || typeof llm?.stream !== "function") {
+    if (!route.ok || (typeof llm?.prepareCall !== "function" && typeof llm?.stream !== "function")) {
       json(res, 503, { ok: false, error: "chat-unavailable", message: route.message || t("当前 DSH 未提供快聊所需的模型服务") });
       return;
     }
     // Pin this request to the recipient shown in the UI. Legacy clients may
     // omit the guard. On mismatch never compose or dispatch a model message.
-    if (Object.hasOwn(body, "expectedRoute")) {
-      const expected = body.expectedRoute;
-      if (typeof expected?.provider !== "string" || !expected.provider || expected.provider.length > 100 ||
-          typeof expected.model !== "string" || !expected.model || expected.model.length > 200 ||
-          expected.provider !== route.provider || expected.model !== route.model) {
-        throw Object.assign(new Error(t("模型已变更，未发送。请确认当前模型后再发送。")), { code: "route-changed" });
-      }
-    }
+    assertExpectedRoute(body, route);
     // A new model or provider starts fresh. Never send earlier turns to it.
     const turns = context?.provider === route.provider && context.model === route.model ? context.turns : [];
     const messages = turns.flatMap(({ input, answer }) => [
       userMessage(input),
-      {
-        id: randomUUID(), role: "assistant",
-        source: { kind: "model", provider: route.provider, model: route.model },
-        content: [{ type: "text", text: answer }],
-      },
+      assistantMessage(route, answer),
     ]);
     const question = userMessage(input);
     if (reference) question.content.unshift({

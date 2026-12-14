@@ -1,3 +1,13 @@
+// A file can be inspected while the result is still unverified. Keep the
+// explicit human decision available in the drawer, away from bulk acceptance.
+function pendingProgressReview(task) {
+  const context = task.sessionContext;
+  if (!context || task.status === "done" || (task.primarySessionId && context.sessionId !== task.primarySessionId)) return null;
+  if (context.verificationPending) return { kind:"review", label:t("待验证"), text:t("补齐验证并核对结果"), rank:2 };
+  if (context.progressUnconfirmed) return { kind:"review", label:ATTENTION_LABELS.review, text:t("本轮已结束，任务完成情况待确认"), rank:2 };
+  return null;
+}
+
 function taskSignal(task, index, now) {
   if (task.archived) return null;
   const pending = task.pendingSessions || [];
@@ -25,6 +35,13 @@ function taskSignal(task, index, now) {
     return { kind: "failed", label: t("执行失败"), text: failure?.text || task.ai?.reason, sessionId, rank: 1 };
   }
   if (task.status === "blocked" || issue) return { kind: issue ? "issue" : "blocked", label: t("待处理问题"), text: issue?.text || task.nextSteps?.[0], rank: 1 };
+  // Moving a card clears attention but does not complete its verification.
+  // Avoid offering one-click re-acceptance before the checks are finished.
+  if (!running && (revised || task.attention === "review" || task.attention === "acceptance" ||
+      (!task.attention && task.status === "in_progress" && task.sessionContext?.verificationPending))) {
+    const review = pendingProgressReview(task);
+    if (review) return review;
+  }
   if (revised) return revised;
   if (!running && ["review", "acceptance"].includes(task.attention)) {
     const delivery = primaryArtifactOf(artifactsOf(task));
@@ -50,10 +67,12 @@ function taskSignal(task, index, now) {
 // its own numeric estimate, but the previous turn's checklist cannot stand in for it.
 function taskOverviewProgress(task, items = subtasksOf(task)) {
   if (statusOf(task) === "done") return null;
-  const bounded = boundedTodoProgress(task);
-  if (bounded) return bounded.value === null ? null : { value: bounded.value, label: taskProgressLabel(task), checklist: true };
   const number = pct(task.progress);
-  if (items.length && !hasPendingSessionTurn(task) && !(number !== null && task.lockedFields?.includes("progress"))) {
+  if (number !== null && task.lockedFields?.includes("progress")) return { value:number, label:taskProgressLabel(task), checklist:false };
+  const bounded = boundedTodoProgress(task);
+  if (bounded) return bounded.value === null && !task.sessionContext?.verificationPending ? null :
+    { value: bounded.value, label: taskProgressLabel(task), checklist: true };
+  if (items.length && !hasPendingSessionTurn(task)) {
     const done = items.filter(item => item.done).length;
     return { value: Math.round(100 * done / items.length), label: t("子任务 {0}/{1}", [done, items.length]), checklist: true };
   }

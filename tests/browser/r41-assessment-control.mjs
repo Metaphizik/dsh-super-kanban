@@ -29,12 +29,17 @@ export async function verifyFieldProtection(page, url, language) {
   });
   const root = page.locator('[data-super-kanban="page"]'), drawer = page.locator(".sk-drawer");
   const trace = drawer.locator(".sk-task-trace"), controls = trace.locator(".sk-field-protection");
+  const shortcut = drawer.locator(".sk-status-protection");
+  const card = root.locator('.sk-card[data-task-id="' + id + '"]');
+  const lock = button(shortcut,"固定状态"), unlock = button(shortcut,"允许重判更新");
   const box = key => controls.getByRole("checkbox",{name:t(key),exact:true});
   const receipt = controls.locator(".sk-field-lock-receipt");
   try {
     await page.setViewportSize({width:language === "en" ? 320 : 1320,height:740});
     await page.goto(url + "/?lang=" + language);
-    await root.locator('.sk-card[data-task-id="' + id + '"] .sk-card-open').press("Enter");
+    await card.locator(".sk-card-open").press("Enter");
+    await shortcut.getByText(t("重判可更新"),{exact:true}).waitFor();
+    assert.equal(await card.locator(".sk-card-lock[data-status-locked]").count(),0);
     await drawer.locator(".sk-props-fold > summary").press("Enter");
     await drawer.locator(".sk-lock-badge").press("Enter");
     await controls.locator("summary:focus").waitFor();
@@ -45,6 +50,8 @@ export async function verifyFieldProtection(page, url, language) {
     let clicked = new Promise(resolve=>{waiting=resolve;});
     await box("标题").press("Space"); await clicked;
     await box("进度").evaluate(n=>n.click());
+    assert.equal(await lock.getAttribute("aria-disabled"),"true");
+    await lock.evaluate(n=>n.click());
     assert.deepEqual(writes,[{op:"task.unlock",payload:{id,expectedUpdatedAt:initial.updatedAt,fields:["title"]}}]);
     lockGate.resolve();
     await receipt.getByText(t("已取消「{0}」的保护。").replace("{0}",t("标题")),{exact:true}).waitFor();
@@ -64,6 +71,27 @@ export async function verifyFieldProtection(page, url, language) {
     await page.getByRole("menuitem",{name:t("查看字段保护"),exact:true}).press("Enter");
     await controls.locator("summary:focus").waitFor();
     assert.equal(writes.length,3,"inspection and readback do not rerun a model or write the card");
+    const before = await read();
+    await page.setViewportSize({width:320,height:740});
+    await lock.press("Enter");
+    await shortcut.getByText(t("状态已固定"),{exact:true}).waitFor();
+    await card.locator(".sk-card-lock[data-status-locked]").filter({hasText:t("状态已固定")}).waitFor();
+    assert.ok(await box("状态").isChecked());
+    const pinned = await read();
+    assert.equal(pinned.status,before.status);
+    assert.deepEqual(pinned.lockedFields.sort(),["priority","progress","status"]);
+    assert.deepEqual(writes[3],{op:"task.update",payload:{id,patch:{},lockFields:["status"],expectedUpdatedAt:before.updatedAt}});
+    assert.ok(await shortcut.evaluate(node=>node.scrollWidth<=node.clientWidth+1 &&
+      node.parentElement.scrollWidth<=node.parentElement.clientWidth+1),"the full shortcut fits a 320px drawer");
+    await unlock.press("Enter");
+    await shortcut.getByText(t("重判可更新"),{exact:true}).waitFor();
+    await card.locator(".sk-card-lock[data-status-locked]").waitFor({state:"detached"});
+    assert.equal(await box("状态").isChecked(),false);
+    const restored = await read();
+    assert.equal(restored.status,before.status);
+    assert.deepEqual(restored.lockedFields.sort(),["priority","progress"]);
+    assert.deepEqual(writes.slice(4),[{op:"task.unlock",payload:{id,fields:["status"],expectedUpdatedAt:pinned.updatedAt}}],
+      "allowing reassessment changes only that lock without starting an assessment");
   } finally { lockGate.resolve(); conflictGate.resolve(); }
 }
 

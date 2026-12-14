@@ -128,7 +128,41 @@ export async function verifyOverviewChoices(page, fixture, language) {
     Object.assign(record, {primarySessionId:"native", sessionContext:{sessionId:"native",todoCoverage:coverage,todoDone:done,todoTotal:total},
       subtasks:[{id:"shown",text:"Visible checkbox",source:"todo",sessionId:"native",done:true}], progress:coverage==="clipped"?92:null});
   }
+  for (const id of ["subtasks","manual"]) {
+    const task = model.tasks.find(task => task.id === id);
+    Object.assign(task, {origin:"auto",primarySessionId:"native", sessionContext:{sessionId:"native",verificationPending:true},
+      attention:id==="manual"?"acceptance":"review", artifacts:[{kind:"deliverable",name:"result.md",path:"result.md"}],
+      lockedFields:id==="manual" ? ["progress","status"] : ["progress"],
+      pinned:id==="manual", progress:id==="manual" ? 70 : null,
+      subtasks:[{id:"checked",text:"Collected",source:"todo",sessionId:"native",done:true}]});
+  }
+  const pending = en?"Pending verification":"待验证", manual = en?"Manual 70%":"手动 70%";
   await go("board"); await tab(en?/^In progress/i:/^进行中/); await card("unknown").waitFor();
+  assert.equal(await card("subtasks").getByRole("progressbar").count(),0);
+  await card("subtasks").getByText(pending,{exact:true}).waitFor();
+  assert.doesNotMatch(await card("subtasks").innerText(),/1\/1|%/);
+  assert.equal(await card("manual").getByRole("progressbar").innerText(),manual);
+  assert.ok(await card("manual").evaluate(node => {
+    const title = node.querySelector(".sk-card-open");
+    return title.clientWidth > node.clientWidth * 0.65 && node.scrollWidth <= node.clientWidth + 1;
+  }), "pin and status lock leave room for the title and its keyboard target");
+  for (const [id,label] of [["subtasks",pending],["manual",manual]]) {
+    assert.equal(await card(id).locator(".sk-card-accept").count(),0);
+    await card(id).locator(".sk-card-open").click();
+    assert.equal(await page.locator(".sk-drawer-progress").innerText(),label);
+    const drawer = page.locator(".sk-drawer");
+    await drawer.getByText(en?"Finish verification and review the results":"补齐验证并核对结果",{exact:true}).first().waitFor();
+    await drawer.getByText("result.md",{exact:true}).first().waitFor();
+    await drawer.getByRole("button",{name:en?"Accept":"确认验收",exact:true}).waitFor();
+    assert.equal(await drawer.locator(".sk-acceptance-summary").count(),0);
+    assert.doesNotMatch(await drawer.locator("footer .primary").innerText(),/Accept|确认验收/);
+    const shortcut = page.locator(".sk-status-protection");
+    if (id==="manual") await shortcut.getByRole("button",{name:en?"Restore automatic status":"恢复自动判断",exact:true}).waitFor();
+    else await shortcut.getByText(en?"Automatic":"自动判断",{exact:true}).waitFor();
+    if (id==="subtasks") await page.locator(".sk-work-checklist").getByText(
+      en?"All items are checked, but verification still needs confirmation":"待办已勾完，验证结果仍待确认",{exact:true}).waitFor();
+    await page.keyboard.press("Escape");
+  }
   assert.equal(await card("unknown").getByRole("progressbar").count(),0);
   assert.doesNotMatch(await card("unknown").innerText(),/1\/1|100%/);
   const clipped = card("zero").getByRole("progressbar");
@@ -140,6 +174,15 @@ export async function verifyOverviewChoices(page, fixture, language) {
     page.locator(".sk-drawer-progress").filter({hasText: en ? /unknown/i : /进度未知/})).first().waitFor();
   await page.keyboard.press("Escape");
   await go("list"); await row("zero").waitFor();
+  assert.ok((await row("subtasks").locator(".sk-task-row-meta").innerText()).includes(pending));
+  assert.doesNotMatch(await row("subtasks").locator(".sk-task-row-meta").innerText(),/1\/1|%/);
+  assert.ok((await row("manual").locator(".sk-task-row-meta").innerText()).includes(manual));
+  await row("manual").getByText(en?/Status locked/:/状态已固定/).waitFor();
+  assert.equal((await row("subtasks").innerText()).split(pending).length, 2);
+  await row("subtasks").getByRole("checkbox").press("Space");
+  const bar = page.locator(".sk-batchbar.is-active");
+  await bar.getByRole("status").filter({hasText:en?/need verification/:/尚待核实/}).waitFor();
+  assert.equal(await bar.getByRole("button",{name:en?"Accept selected tasks":"批量验收"}).count(),0);
   assert.ok((await row("zero").locator(".sk-task-row-meta").innerText()).includes(fullLabel));
   assert.doesNotMatch(await row("unknown").locator(".sk-task-row-meta").innerText(),/1\/1|100%/);
 

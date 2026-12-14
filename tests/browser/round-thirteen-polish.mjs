@@ -26,7 +26,10 @@ export async function verifyDiscardCancelsPolish(page, fixture) {
   await page.waitForFunction(() => document.querySelector(".sk-continue-textarea")?.value.includes("核对交付报告"));
   const note = "离线测试：在真机再次对照验收。";
   await draft.fill(note);
+  await dialog.getByText(/当前草稿发送给 fixture \/ offline/).waitFor();
+  const dispatch = page.waitForRequest(r => r.url() === endpoint && r.postDataJSON()?.op === "task.polishPrompt");
   await button("AI 润色").click();
+  assert.deepEqual((await dispatch).postDataJSON().payload.expectedRoute, { provider: "fixture", model: "offline" });
   await until(() => fixture.polishRuns.length === 1, "the fake provider was not called");
   const run = fixture.polishRuns[0];
   assert.equal((await requestScan()).status(), 409, "the running polish should own the mutex");

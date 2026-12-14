@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { zstdCompressSync } from "node:zlib";
+import { zstdCompressSync, zstdDecompressSync } from "node:zlib";
 import { createKanbanService } from "../server/service.mjs";
 import { SESSION_FILE_NAME } from "../server/sessions.mjs";
 import { createEmptyState, createStore } from "../server/store.mjs";
@@ -70,8 +70,57 @@ function seed(t, ignore) {
       await new Promise(setImmediate);
     }
   }
-  return { cmd, cache, settled, write, pending: pending.promise, resume: () => release.resolve() };
+  return { home, cmd, cache, settled, write, pending: pending.promise, resume: () => release.resolve() };
 }
+
+test("a restored same-size transcript cannot receive an in-flight verdict even if the mtime was preserved", { timeout: 15_000 }, async t => {
+  const f = seed(t, true);
+  const dir = path.join(f.home, "sessions", "ws", main);
+  const file = path.join(dir, "session.v4.jsonl"), compressed = file + ".zstd";
+  const original = zstdDecompressSync(fs.readFileSync(compressed)).toString();
+  const restored = original.replace("Initial release", "Updated release");
+  assert.notEqual(restored, original);
+  const time = new Date(Math.floor(Date.now() / 1000) * 1000);
+  fs.unlinkSync(compressed);
+  fs.writeFileSync(file, original);
+  fs.utimesSync(file, time, time);
+  const before = fs.statSync(file);
+  assert.equal((await f.cmd("scan.start", { mode: "full" })).status, 200);
+  await f.pending;
+  try {
+    fs.writeFileSync(file + ".new", restored);
+    fs.utimesSync(file + ".new", time, time);
+    fs.renameSync(file + ".new", file);
+    const after = fs.statSync(file);
+    assert.equal(before.size, after.size);
+    assert.equal(before.mtimeMs, after.mtimeMs);
+  } finally { f.resume(); }
+  const board = await f.settled();
+  assert.equal(board.scan.resultKind, "partial");
+  assert.equal(board.scan.applyFailures, 1);
+  assert.deepEqual(board.tasks.map(row => row.primarySessionId), [rulesOnly]);
+  assert.equal(f.cache()[main].pendingApply, true);
+  assert.ok(!f.cache()[main].meta.aiIgnored);
+  assert.equal((await f.cmd("scan.start", { mode: "incremental" })).status, 200);
+  const retry = await f.settled();
+  assert.equal(retry.scan.resultKind, "complete");
+  assert.ok(retry.tasks.find(row => row.primarySessionId === main)?.subtasks.some(row => row.text === "Updated release"));
+});
+
+test("a second v4 encoding appearing during inference invalidates both model and queued rule results", { timeout: 15_000 }, async t => {
+  const f = seed(t, true);
+  assert.equal((await f.cmd("scan.start", { mode: "full" })).status, 200);
+  await f.pending;
+  for (const id of [main, rulesOnly]) {
+    fs.writeFileSync(path.join(f.home, "sessions", "ws", id, "session.v4.jsonl"), JSON.stringify({ type: "session", id }) + "\n");
+  }
+  f.resume();
+  const board = await f.settled();
+  assert.equal(board.scan.resultKind, "partial");
+  assert.equal(board.tasks.length, 0);
+  assert.equal(board.scan.applyFailures, 2);
+  assert.ok(!f.cache()[main].meta.aiIgnored);
+});
 
 for (const ignore of [false, true]) {
   const label = ignore ? "workspace ignore" : "automatic completed";

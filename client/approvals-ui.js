@@ -15,14 +15,17 @@ function PendingInteractionCard({ item, openSession, pushToast, onSettled, compa
   const [settled, setSettled] = React.useState(false);
   const [errorText, setErrorText] = React.useState("");
   const [openedPlan, setOpenedPlan] = React.useState(null);
-  const planOpen = Boolean(item.planMarkdown && openedPlan === item.planMarkdown);
+  const [remembered, setRemembered] = React.useState(null);
+  const planOpen = Boolean(item.planMarkdown && openedPlan?.key === item.key && openedPlan.text === item.planMarkdown);
+  const remember = Boolean(item.alwaysReject && remembered?.key === item.key && remembered.subject === item.subject?.name);
   const needsToolCall = item.kind === "approval";
-  const detail = useToolCallDetail(item.id, item.callId, needsToolCall && Boolean(item.callId));
+  const detail = useToolCallDetail(item);
   React.useEffect(() => {
     setBusyAction("");
     setSettled(false);
     setErrorText("");
     setOpenedPlan(null);
+    setRemembered(null);
   }, [item.key]);
 
   const toolCall = detail.toolCall;
@@ -38,16 +41,19 @@ function PendingInteractionCard({ item, openSession, pushToast, onSettled, compa
   const sandboxPerm = typeof toolCall?.sandboxPermissions === "string" ? toolCall.sandboxPermissions.trim() : "";
   const elevatedPerm = Boolean(sandboxPerm && /escalat|elevated|danger|full-access|unrestricted|unsafe/i.test(sandboxPerm));
   const liveAnswerable = Boolean(!settled && item.canAct && item.canAnswer?.());
-  const hasToolContext = Boolean(detail.status === "ready" && toolCall?.callId === item.callId && toolCall.approvalContextComplete === true);
+  const hasToolContext = Boolean(detail.status === "ready" && toolCall?.callId === item.callId &&
+    (!toolCall.name || !item.toolName || toolCall.name === item.toolName) &&
+    (toolCall.hostId === undefined || interactionText(toolCall.hostId)) &&
+    toolCall.approvalContextComplete === true && !toolCall.truncated);
   const canApprove = liveAnswerable && (!needsToolCall || hasToolContext) &&
     (item.kind !== "plan-review" || Boolean(item.planMarkdown?.trim() && planOpen)) &&
-    (item.kind !== "cua-approval" || Boolean(item.subject?.name));
+    (item.kind !== "cua-approval" || item.systemInput || Boolean(item.subject?.name));
   const notify = (text, tone) => {
     if (typeof pushToast === "function") pushToast(text, tone);
   };
 
   const act = async (action) => {
-    if (busyAction || settled || (action !== "reject" && !canApprove)) return;
+    if (busyAction || settled || (action !== "reject" && action !== "alwaysReject" && !canApprove)) return;
     setBusyAction(action);
     setErrorText("");
     const result = await settleInteraction(item, action);
@@ -97,6 +103,7 @@ function PendingInteractionCard({ item, openSession, pushToast, onSettled, compa
               h("span", null, t("未读取到命令详情，建议打开会话核对后再决定。")),
               h("button", { type: "button", className: "sk-text sk-link-text", onClick: detail.reload }, t("重试读取")))
           : null,
+    toolCall?.hostId ? h("div", { className: "sk-approval-cwd", title: toolCall.hostId }, t("执行主机：{0}", [toolCall.hostId])) : null,
     toolCall?.cwd ? h("div", { className: "sk-approval-cwd", title: toolCall.cwd }, t("工作目录：{0}", [toolCall.cwd])) : null,
     !commandText && toolCall?.path ? h("div", { className: "sk-approval-cwd", title: toolCall.path }, t("目标文件：{0}", [toolCall.path])) : null,
     extraDescription ? h("p", { className: "sk-approval-desc" }, extraDescription) : null,
@@ -109,9 +116,9 @@ function PendingInteractionCard({ item, openSession, pushToast, onSettled, compa
         ? t("预览内容已截断，请在原会话核对后批准。") : t("审批详情不完整，请在原会话核对后批准。")) : null,
     item.planMarkdown
       ? h(React.Fragment, null,
-          h("div", null, h("button", { type: "button", className: "sk-text sk-link-text", "aria-expanded": planOpen, onClick: () => setOpenedPlan(planOpen ? null : item.planMarkdown) },
+          h("div", null, h("button", { type: "button", className: "sk-text sk-link-text", "aria-expanded": planOpen, onClick: () => setOpenedPlan(planOpen ? null : { key: item.key, text: item.planMarkdown }) },
             planOpen ? t("收起方案正文") : t("展开完整方案"))),
-          planOpen ? h("div", { className: "sk-approval-plan" },
+          planOpen ? h("div", { className: "sk-approval-plan", tabIndex: 0 },
             h(MarkdownLite, { text: item.planMarkdown, onCopyCode: (code) => copyWithToast(code, t("代码"), (text, tone) => notify(text, tone)) })) : null)
       : item.kind === "plan-review" ? h("p", { className: "sk-approval-warn" }, t("审批详情不完整，请在原会话核对后批准。")) : null,
     settled ? h("p", { className: "sk-approval-hint", role: "status" }, t("已提交决定，等待会话同步…")) : null,
@@ -123,15 +130,21 @@ function PendingInteractionCard({ item, openSession, pushToast, onSettled, compa
         "aria-label": t("打开会话：{0}（{1}）", [item.title, item.label]),
         onClick: () => openSession(item.id),
       }, openLabel),
+      item.canAct && item.alwaysReject
+        ? h("label", { className: "sk-inline-actions" },
+            h("input", { type: "checkbox", checked: remember, disabled: Boolean(busyAction) || !liveAnswerable,
+              onChange: event => setRemembered(event.target.checked ? { key: item.key, subject: item.subject.name } : null) }),
+            t("记住对此应用的选择"))
+        : null,
       item.canAct && item.reject
         ? h("button", {
             className: "sk-btn",
             type: "button",
             disabled: Boolean(busyAction) || !liveAnswerable,
-            onClick: () => act("reject"),
-          }, busyAction === "reject" ? t("处理中…") : item.rejectLabel || t("拒绝"))
+            onClick: () => act(remember ? "alwaysReject" : "reject"),
+          }, busyAction === "reject" || busyAction === "alwaysReject" ? t("处理中…") : remember ? t("始终拒绝") : item.rejectLabel || t("拒绝"))
         : null,
-      item.canAct && item.always
+      item.canAct && item.always && !item.alwaysReject
         ? h("button", {
             className: "sk-btn",
             type: "button",
@@ -141,11 +154,11 @@ function PendingInteractionCard({ item, openSession, pushToast, onSettled, compa
         : null,
       item.canAct && item.allow
         ? h("button", {
-            className: "sk-btn primary",
+            className: remember ? "sk-btn" : "sk-btn primary",
             type: "button",
             disabled: Boolean(busyAction) || !canApprove,
-            onClick: () => act("allow"),
-          }, busyAction === "allow" ? t("处理中…") : item.allowLabel || t("允许一次"))
+            onClick: () => act(remember ? "always" : "allow"),
+          }, busyAction === "allow" || (remember && busyAction === "always") ? t("处理中…") : remember ? item.alwaysLabel : item.allowLabel || t("允许一次"))
         : null));
 }
 

@@ -23,10 +23,21 @@ export function projectedGoal(state) {
   return { text, status: done ? "done" : phases.get(status) || "active" };
 }
 
-export function changedGoal(data) {
-  if (data.kind !== "goal/change" || data.version !== 1 ||
-      !["create", "edit", "pause", "resume", "complete", "block"].includes(data.operation)) return null;
+const expectedPhase = new Map([["create", "active"], ["pause", "paused"], ["resume", "active"],
+  ["complete", "complete"], ["block", "blocked"]]);
+
+export function changedGoal(data, previous, seq) {
+  if (data?.kind !== "goal/change" || data.version !== 1) return null;
   const goal = snapshot(data.goal);
-  if ((data.operation === "complete") !== (goal?.status === "done")) return null;
-  return goal;
+  if (!goal) return null;
+  const { id, revision, phase } = data.goal;
+  if (typeof id !== "string" || !id || !Number.isSafeInteger(revision) || revision < 1) return null;
+  if (data.operation === "edit") {
+    // A native edit preserves the phase. It can rename a finished goal but
+    // cannot certify a different goal or work requested after completion.
+    if (goal.status === "done" && (previous?.status !== "done" || previous.id !== id ||
+        previous.revision + 1 !== revision)) return null;
+  } else if (expectedPhase.get(data.operation) !== phase) return null;
+  return { ...goal, id, revision, completedSeq: data.operation === "complete" ? seq :
+    goal.status === "done" ? previous.completedSeq : null };
 }

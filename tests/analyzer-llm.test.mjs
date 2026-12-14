@@ -12,6 +12,7 @@ import {
   extractJsonObject,
   buildUserText,
 } from "../server/analyzer-llm.mjs";
+import { runWithLanguage } from "../server/i18n.mjs";
 
 /* ------------------------------------------------------------------ */
 /* Fixtures                                                            */
@@ -213,6 +214,11 @@ test("analyze repairs malformed JSON by re-asking with a correction message", as
   assert.equal(result.ok, true);
   assert.equal(host.calls.length, 2);
   assert.deepEqual(host.calls[1].messages.map((m) => m.role), ["user", "assistant", "user"]);
+  const correction = host.calls[1].messages[1];
+  assert.equal(typeof correction.id, "string");
+  assert.ok(correction.id);
+  assert.deepEqual(correction.source, { kind: "model", ...ROUTE });
+  assert.equal("sessionId" in host.calls[1], false);
   assert.equal(host.calls[1].messages[1].content[0].text, "not json");
   assert.match(host.calls[1].messages[2].content[0].text, /研判格式/);
   assert.equal(analyzer.getBudget().calls, 1);
@@ -291,6 +297,53 @@ test("analyze reissues a truncated result as one compact task within the same bu
   assert.deepEqual(host.calls[1].messages, host.calls[0].messages);
   assert.equal(host.calls[1].maxTokens, host.calls[0].maxTokens);
   assert.deepEqual(analyzer.getBudget(), { limit: 1, calls: 1, attempts: 2, tokens: 345 });
+});
+
+test("the analysis prompt distinguishes the requested work, its evidence and its measured scope", async () => {
+  const host = fakeHost({ scripts: [okChunks()] });
+  await analyzerFor(host).analyze({ ...ROUTE, digest: "U[8] 只讨论这两种修复思路\nORIGIN U[1] 修复登录" });
+  const { system } = host.calls[0];
+  assert.match(system, /U 的序号.*ORIGIN.*讨论.*不要扩写成实施/);
+  assert.match(system, /只要求验证.*实际检查范围和结果/);
+  assert.match(system, /写入路径不能证明已交付/);
+  assert.match(system, /quote.*seq 必须是该句对应的 \[数字\].*没有编号时省略该证据/);
+  assert.match(system, /已交付、已验证和仍待确认/);
+  assert.match(system, /current.*覆盖整项委托.*完整计数.*progress/);
+  assert.match(system, /older.*partial.*省略进度.*不得写 100/);
+  assert.match(system, /不要把待办摘录当作全部子任务/);
+  assert.doesNotMatch(system, /"progress"\s*:\s*0|正常结束且完成→done/);
+});
+
+test("compact retry and JSON correction keep the original evidence boundaries in both languages", async () => {
+  const digest = [
+    "end:completed[14]",
+    "U[10] Compare the proposed fixes only.",
+    "ORIGIN U[2] Fix login.",
+    "NODE_TEST[12] reported-pass; # pass 1; # fail 0",
+    "A[13] All done.",
+    "Todo: [8] older 1/1 [x] Reproduce",
+  ].join("\n");
+  const invalid = { ignore: false, tasks: [{ status: "done", progress: 100 }] };
+  const corrected = { ignore: false, tasks: [{ title: "Compare fixes", goal: "Discuss tradeoffs", status: "in_progress" }] };
+  for (const language of ["zh", "en"]) {
+    const host = fakeHost({ scripts: [truncatedChunks(), okChunks(invalid), okChunks(corrected)] });
+    const result = await runWithLanguage(language, () => analyzerFor(host).analyze({ ...ROUTE, digest }));
+    assert.deepEqual(result.tasks, corrected.tasks);
+    const [full, compact, retry] = host.calls;
+    assert.equal(compact.system, retry.system);
+    assert.deepEqual(retry.messages[0], full.messages[0]);
+    assert.ok(retry.messages[0].content[0].text.includes(digest));
+    const correction = retry.messages.at(-1).content[0].text;
+    for (const { system } of [full, compact]) {
+      assert.match(system, /end:completed.*goal:done/);
+      assert.match(system, /ORIGIN/);
+      assert.match(system, /NODE_TEST/);
+      assert.match(system, language === "zh" ? /未验证.*讨论、一次成功或阶段完成都不能推算整体进度/ : /unverified.*discussion.*single success.*completed phase/i);
+      if (language === "en") assert.doesNotMatch(system, /\p{Script=Han}/u);
+    }
+    assert.match(correction, language === "zh" ? /原始会话摘要.*不能把上次输出当作证据/ : /original session digest.*never treat the previous response as evidence/i);
+    assert.match(correction, /tasks.*ignore.*title.*evidence.*seq/);
+  }
 });
 
 test("analyze rejects a second truncated result", async () => {

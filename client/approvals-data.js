@@ -4,17 +4,18 @@ const toolCallCache = new Map();
 const toolCallReads = new Map();
 const inflightInteractions = new Set();
 // A key identifies a request within one DSH session; imported/replayed sessions
-// can have the same host key and call id. Keyless legacy carriers are distinct
-// objects, not one permanent approval per session. Keep no strong references.
-const legacyRequestKeys = new WeakMap();
-let nextLegacyRequest = 0;
+// can have the same host key and call id. Also isolate keyless legacy carriers
+// and sensitive decisions by instance. A later tool call can reuse both the
+// host's approval key and call id; its preview must start empty.
+const requestInstances = new WeakMap();
+let nextRequestInstance = 0;
 function interactionKey(pending, sessionId, kind) {
   const key = typeof pending?.key === "string" ? pending.key : "";
-  const call = pending?.callId || pending?.review?.callId;
+  const call = pending?.callId || pending?.review?.callId || pending?.questions?.[0]?.intent?.callId;
   let fallback = null;
-  if (!key && !call && pending && typeof pending === "object") {
-    if (!legacyRequestKeys.has(pending)) legacyRequestKeys.set(pending, ++nextLegacyRequest);
-    fallback = legacyRequestKeys.get(pending);
+  if (pending && typeof pending === "object" && (kind === "approval" || (!key && !call) || pending.questions?.[0]?.intent?.remember)) {
+    if (!requestInstances.has(pending)) requestInstances.set(pending, ++nextRequestInstance);
+    fallback = requestInstances.get(pending);
   }
   return JSON.stringify([sessionId, kind, key, typeof call === "string" ? call : "", fallback]);
 }
@@ -66,16 +67,82 @@ function planSummaryOf(markdown) {
 }
 
 function questionCanAnswer(pending) {
-  if (!pending || typeof pending.answer !== "function") return false;
+  if (!pending || typeof pending.answer !== "function" || Array.isArray(pending.review) || pending.answerable === false) return false;
   if (typeof pending.snapshot === "function") {
     try {
       const snap = pending.snapshot();
-      return Boolean(snap && snap.channel !== "none" && !snap.closed);
+      return Boolean((snap?.channel === "waterfall" || snap?.channel === "rpc") && !snap.closed);
     } catch {
       return false;
     }
   }
-  return pending.answerable !== false;
+  return true;
+}
+
+// PendingQuestion can gain or lose its answer channel without a new
+// SessionStatus map. Follow only availability, not its one-second countdown.
+function useQuestionUpdates(statuses, active = true) {
+  const questions = React.useMemo(() => {
+    if (!active || typeof statuses?.values !== "function") return [];
+    const observed = [];
+    for (const row of statuses.values()) {
+      const pending = row?.pendingInteraction;
+      if ((pending?.kind === "plan-review" || pending?.kind === "question") && typeof pending.subscribe === "function") observed.push(pending);
+    }
+    return observed;
+  }, [statuses, active]);
+  const subscribe = React.useCallback(notify => {
+    const stops = questions.map(question => question.subscribe(notify));
+    return () => { for (const stop of stops) stop?.(); };
+  }, [questions]);
+  const availability = React.useSyncExternalStore(subscribe, () => questions.map(questionCanAnswer).join(","));
+  return React.useMemo(() => questions.length ? new Map(statuses) : statuses, [statuses, questions, availability]);
+}
+
+const interactionText = value => typeof value === "string" && Boolean(value.trim());
+
+// DSH PendingQuestion.review is a read-only list of recorded answers in 0.3.
+// Match its planReviewOf contract and return the exact offered label, never
+// the first option or translated button text. Older adapters expose a review object.
+function pendingPlan(pending) {
+  if (pending.questions === undefined) return pending.review;
+  if (!Array.isArray(pending.questions) || pending.questions.length !== 1) return null;
+  const question = pending.questions[0], intent = question?.intent;
+  if (intent?.kind !== "plan-review" || question.multiSelect === true || !interactionText(question.detail)) return null;
+  const options = question.options;
+  if (!Array.isArray(options) || options.length > 2 || !options.every(option => interactionText(option?.label))) return null;
+  const matches = options.filter(option => option.label === intent.approve);
+  if (matches.length !== 1) return null;
+  return { id: question.id, question: question.question, plan: question.detail, approve: matches[0], callId: intent.callId };
+}
+
+function computerUseDecision(question) {
+  const { id, intent, options } = question;
+  const systemInput = id === "cua-system-input";
+  if ((!systemInput && id !== "cua-app-access") || question.multiSelect === true) return null;
+  const { approve, reject, always, remember } = intent;
+  if (systemInput && (remember !== undefined || always !== undefined)) return null;
+  if (remember !== undefined && always !== undefined) return null;
+  const labels = [approve, reject];
+  if (remember !== undefined) labels.push(remember?.approve, remember?.reject);
+  if (always !== undefined) labels.push(always);
+  if (!labels.every(interactionText) || new Set(labels).size !== labels.length) return null;
+  // An older app-access adapter supplies "always" and no options. Never infer
+  // persistent decisions for new providers or an undeclared system input scope.
+  if (options !== undefined || always === undefined) {
+    if (!interactionText(question.detail) || !interactionText(question.question) ||
+        !Array.isArray(options) || options.length !== labels.length ||
+        !labels.every(label => options.some(option => option?.label === label))) return null;
+  }
+  if (!systemInput && !interactionText(intent.subject?.name)) return null;
+  return { systemInput, approve, reject, always: remember?.approve ?? always, alwaysReject: remember?.reject };
+}
+
+async function answerInteraction(pending, payload) {
+  // Native DSH settles with void or rejects. Do not acknowledge a compatible
+  // adapter's explicit refusal, or dismiss its question on a failed answer.
+  const receipt = await pending.answer(payload);
+  if (receipt === false || receipt?.ok === false) throw new Error("no longer answerable");
 }
 
 async function submitQuestionAnswer(pending, payload) {
@@ -87,7 +154,7 @@ async function submitQuestionAnswer(pending, payload) {
       isRpc = false;
     }
   }
-  await pending.answer(payload);
+  await answerInteraction(pending, payload);
   if (isRpc && typeof pending.dismiss === "function") {
     try {
       await pending.dismiss();
@@ -132,7 +199,8 @@ function describePendingInteraction(pending, sessionId, title, extra = {}) {
     reject: null,
     always: null,
   };
-  if (!pending || typeof pending !== "object") return base;
+  if (!pending || typeof pending !== "object" || (pending.sessionId !== undefined && pending.sessionId !== id) ||
+      Array.isArray(pending.review)) return base;
 
   if (rawKind === "approval") {
     const toolName = typeof pending.toolName === "string" ? pending.toolName.trim() : "";
@@ -151,16 +219,17 @@ function describePendingInteraction(pending, sessionId, title, extra = {}) {
       rejectLabel: t("拒绝"),
       canAct: hasAnswer,
       canAnswer: () => hasAnswer && pending.answerable !== false,
-      allow: hasAnswer ? () => Promise.resolve(pending.answer("allowed-once")) : null,
-      reject: hasAnswer ? () => Promise.resolve(pending.answer("rejected")) : null,
+      allow: hasAnswer ? () => answerInteraction(pending, "allowed-once") : null,
+      reject: hasAnswer ? () => answerInteraction(pending, "rejected") : null,
     };
   }
 
-  if (rawKind === "plan-review" || (pending.review && typeof pending.review === "object")) {
-    const review = pending.review && typeof pending.review === "object" ? pending.review : null;
+  if (rawKind === "plan-review" || (pending.questions === undefined && pending.review && typeof pending.review === "object")) {
+    const review = pendingPlan(pending);
     const planMarkdown = typeof review?.plan === "string" ? review.plan : "";
     const summary = planSummaryOf(planMarkdown);
-    const hasAnswer = Boolean(review?.id && review?.approve?.label && typeof pending.answer === "function");
+    const questionId = review?.id, approve = review?.approve?.label;
+    const hasAnswer = interactionText(questionId) && interactionText(approve) && interactionText(planMarkdown) && typeof pending.answer === "function";
     const headline = summary.title || (typeof review?.question === "string" ? review.question.trim() : "");
     return {
       ...base,
@@ -174,7 +243,7 @@ function describePendingInteraction(pending, sessionId, title, extra = {}) {
       canAct: hasAnswer,
       canAnswer: () => hasAnswer && questionCanAnswer(pending),
       allow: hasAnswer
-        ? () => submitQuestionAnswer(pending, { answers: [{ id: review.id, selected: [review.approve.label] }] })
+        ? () => submitQuestionAnswer(pending, { answers: [{ id: questionId, selected: [approve] }] })
         : null,
     };
   }
@@ -182,12 +251,15 @@ function describePendingInteraction(pending, sessionId, title, extra = {}) {
   if (rawKind === "question" && Array.isArray(pending.questions) && pending.questions.length > 0) {
     const first = pending.questions[0];
     const intent = first && typeof first.intent === "object" ? first.intent : null;
-    if (pending.questions.length === 1 && intent?.kind === "approval") {
+    const decision = pending.questions.length === 1 && intent?.kind === "approval" && computerUseDecision(first);
+    if (decision) {
       const headline = resolveLocalizedCopy(intent.display?.question) || String(first.question || "").trim() || t("等待权限审批");
       const description = resolveLocalizedCopy(intent.display?.detail) || (typeof first.detail === "string" ? first.detail.trim() : "");
-      const allowLabel = resolveLocalizedCopy(intent.display?.approve) || String(intent.approve || "").trim() || t("允许");
-      const alwaysRaw = typeof intent.always === "string" && intent.always ? intent.always : "";
-      const hasAnswer = Boolean(first.id && intent.approve && intent.reject && typeof pending.answer === "function");
+      const sessionGrant = decision.approve === "Allow for this session";
+      const allowLabel = resolveLocalizedCopy(intent.display?.approve) || (sessionGrant ? t("仅本次会话允许") : decision.approve);
+      const hasAnswer = typeof pending.answer === "function";
+      const questionId = first.id;
+      const answer = label => hasAnswer && label ? () => submitQuestionAnswer(pending, { answers: [{ id: questionId, selected: [label] }] }) : null;
       const subject = intent.subject && typeof intent.subject.name === "string" && intent.subject.name.trim()
         ? { name: intent.subject.name.trim() }
         : null;
@@ -198,15 +270,18 @@ function describePendingInteraction(pending, sessionId, title, extra = {}) {
         headline,
         description,
         subject,
+        systemInput: decision.systemInput,
+        sessionGrant,
         warning: first.id === "cua-app-access" ? t("授权后应用可被自动操作，请确认目标应用无误。") : "",
         allowLabel,
         rejectLabel: t("拒绝"),
-        alwaysLabel: alwaysRaw ? t("始终允许") : "",
+        alwaysLabel: decision.always ? t("始终允许") : "",
         canAct: hasAnswer,
         canAnswer: () => hasAnswer && questionCanAnswer(pending),
-        allow: hasAnswer ? () => submitQuestionAnswer(pending, { answers: [{ id: first.id, selected: [intent.approve] }] }) : null,
-        reject: hasAnswer ? () => submitQuestionAnswer(pending, { answers: [{ id: first.id, selected: [intent.reject] }] }) : null,
-        always: hasAnswer && alwaysRaw ? () => submitQuestionAnswer(pending, { answers: [{ id: first.id, selected: [alwaysRaw] }] }) : null,
+        allow: answer(decision.approve),
+        reject: answer(decision.reject),
+        always: answer(decision.always),
+        alwaysReject: answer(decision.alwaysReject),
       };
     }
     const questionText = typeof first?.question === "string" ? first.question.trim() : "";
@@ -275,20 +350,20 @@ async function settleInteraction(item, action) {
   if (!item.canAnswer()) {
     return { ok: false, stale: true, message: t("该请求已失效或已在会话中处理") };
   }
-  const runner = action === "reject" ? item.reject : action === "always" ? item.always : item.allow;
+  const runner = ["reject", "always", "alwaysReject", "allow"].includes(action) ? item[action] : null;
   if (typeof runner !== "function") {
     return { ok: false, stale: true, message: t("该请求不支持此操作") };
   }
   inflightInteractions.add(item.key);
   try {
     await runner();
-    const message = action === "reject"
+    const message = action === "alwaysReject" ? t("已设为始终拒绝") : action === "reject"
       ? t("已拒绝该操作")
       : action === "always"
         ? t("已设为始终允许，会话继续执行")
         : item.kind === "plan-review"
           ? t("已批准方案，会话继续执行")
-          : t("已允许一次，会话继续执行");
+          : item.sessionGrant ? t("已允许本次会话使用") : t("已允许一次，会话继续执行");
     return { ok: true, message };
   } catch (cause) {
     const detail = String(cause?.message || cause || "");
@@ -317,11 +392,10 @@ function retireToolCallDetails() {
   toolCallCache.clear();
 }
 
-async function fetchToolCallDetail(sessionId, callId, { fresh = false } = {}) {
-  const sid = String(sessionId || ""), cid = String(callId || ""), lifetime = boardLifetime;
+async function fetchToolCallDetail({ id: sid, callId: cid, key: cacheKey }, { fresh = false } = {}) {
+  const lifetime = boardLifetime;
   const missing = { found: false, toolCall: null };
-  if (!sid || !cid || !lifetime.active) return missing;
-  const cacheKey = `${sid}\0${cid}`;
+  if (!sid || !cid || !cacheKey || !lifetime.active) return missing;
   if (!fresh && toolCallCache.has(cacheKey)) {
     const cached = toolCallCache.get(cacheKey);
     rememberToolCallCache(cacheKey, cached);
@@ -348,16 +422,16 @@ async function fetchToolCallDetail(sessionId, callId, { fresh = false } = {}) {
   return entry.promise;
 }
 
-function useToolCallDetail(sessionId, callId, enabled = true) {
-  const cacheKey = sessionId && callId ? `${sessionId}\0${callId}` : "";
+function useToolCallDetail({ id: sessionId, callId, key, kind }) {
+  const cacheKey = kind === "approval" && sessionId && callId ? key : "";
   const [attemptNonce, setAttemptNonce] = React.useState(0);
   const [state, setState] = React.useState(() => {
-    if (!enabled || !cacheKey) return { cacheKey, status: "idle", toolCall: null };
+    if (!cacheKey) return { cacheKey, status: "idle", toolCall: null };
     if (toolCallCache.has(cacheKey)) return { cacheKey, status: "ready", toolCall: toolCallCache.get(cacheKey) };
     return { cacheKey, status: "loading", toolCall: null };
   });
   React.useEffect(() => {
-    if (!enabled || !sessionId || !callId) {
+    if (!cacheKey) {
       setState({ cacheKey, status: "idle", toolCall: null });
       return undefined;
     }
@@ -369,7 +443,7 @@ function useToolCallDetail(sessionId, callId, enabled = true) {
     let retryTimer = null;
     setState({ cacheKey, status: "loading", toolCall: null });
     const load = (attempt) => {
-      fetchToolCallDetail(sessionId, callId, { fresh: attemptNonce > 0 || attempt > 0 })
+      fetchToolCallDetail({ id: sessionId, callId, key: cacheKey }, { fresh: attemptNonce > 0 || attempt > 0 })
         .then((result) => {
           if (cancelled) return;
           if (result.found && result.toolCall) {
@@ -389,11 +463,11 @@ function useToolCallDetail(sessionId, callId, enabled = true) {
       cancelled = true;
       if (retryTimer) clearTimeout(retryTimer);
     };
-  }, [sessionId, callId, enabled, cacheKey, attemptNonce]);
+  }, [sessionId, callId, cacheKey, attemptNonce]);
   const reload = React.useCallback(() => setAttemptNonce((value) => value + 1), []);
-  // Effects run after render: do not flash the previous session's details while
-  // a reused card is switching to a similarly named request in another session.
-  const visible = enabled && cacheKey && state.cacheKey === cacheKey ? state
-    : { status: enabled && cacheKey ? "loading" : "idle", toolCall: null };
+  // Effects run after render. Never expose the previous carrier's command
+  // during a switch, including a replacement within the same session.
+  const visible = cacheKey && state.cacheKey === cacheKey ? state
+    : { status: cacheKey ? "loading" : "idle", toolCall: null };
   return { ...visible, reload };
 }

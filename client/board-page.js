@@ -1057,7 +1057,7 @@ function BoardPage(props) {
 
   const previewTaskArtifact = async (task, artifact) => {
     const sid = artifact?.sessionId || task.primarySessionId || sessionContextOf(task).sessionId;
-    if (sid && artifact?.path && await host.openResource?.(sid, artifact.path)) return;
+    if (sid && artifact?.path && await host.openResource?.(sid, artifactHostPath(artifact))) return;
     pushToast(t("无法预览交付物，请打开来源会话"), "error");
   };
 
@@ -1184,9 +1184,10 @@ function BoardPage(props) {
     scan.state === "done" && Number(scan.aiCalls) > 0 && Number(scan.tokens) > 0 && !/tokens/.test(scanOutcomeText)
       ? `${scanOutcomeText} · ${fmtTokens(scan.tokens)} tokens`
       : scanOutcomeText || scanErrorText;
+  const taskCount = scopedStats ? summaryTasks.length : stats.total || tasks.length;
   const totalLabel = mode === "projects" ? t("工作区 {0} · 在用自建项目 {1}", [
     workspaces.filter(w => w.included !== false).length, projects.filter(p => !p.archived).length,
-  ]) : t("{0} 项", [scopedStats ? summaryTasks.length : stats.total || tasks.length]);
+  ]) : taskCount === 1 ? t("1 项") : t("{0} 项", [taskCount]);
   const exportJson = async () => {
     try {
       await downloadExport();
@@ -1870,6 +1871,7 @@ function BoardPage(props) {
     continueSource ? h(ContinueTaskModal, {
       ...continueSource, initialTarget: quickContinue.target, initialPurpose: quickContinue.purpose, initialSessionId: quickContinue.sessionId, issueFocus: quickContinue.issueFocus,
       ctxProps, workspaces, pushToast, returnFocus: continuationTrigger,
+      expectedRoute: expectedModelRoute(settings, aiRoute, budgetEmpty), onRefreshRoute: () => reload(true),
       onDone: () => { if (quickContinue.fromDrawer) closeTaskDrawer(); void reload(true); },
       onClose: () => setQuickContinue(null),
     }) : null,

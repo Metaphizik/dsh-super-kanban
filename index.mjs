@@ -60,7 +60,7 @@ export function apply(ctx) {
             const admission = ownerAdmission(webCtx.connection, req, peer);
             if (!admission.ok) {
               if (admission.error) {
-                ctx.logger?.warn?.(`[super-kanban] admission failed: ${String(admission.error?.message || admission.error)}`);
+                ctx.logger?.warn?.("[super-kanban] admission failed");
               }
               const language = localeFromRequest(req) || localeFromSnapshot(ctx) || "zh";
               const message = runWithLanguage(language, () => unauthorizedMessage(admission.status));
@@ -81,8 +81,8 @@ export function apply(ctx) {
             const route = url.pathname.slice(API_PREFIX.length) || "/";
             try {
               await service.handle(req, res, { route, url, method: req.method || "GET" });
-            } catch (error) {
-              ctx.logger?.warn?.(`[super-kanban] request failed: ${String(error?.message || error)}`);
+            } catch {
+              ctx.logger?.warn?.("[super-kanban] request failed");
               sendJson(res, 500, { ok: false, error: "internal", message: "internal error" });
             }
           },

@@ -146,3 +146,23 @@ test("partial output with an unrecognized DSH terminal reason is never treated a
     assert.doesNotMatch(JSON.stringify(outcome), /private fixture/);
   }
 });
+
+test("an unexpected tool block invalidates a text-only DSH answer even if the provider ends with stop", async () => {
+  for (const chunk of [
+    { type: "block-start", index: 1, blockType: "tool-call" },
+    { type: "tool-call-delta", index: 1, argumentsDelta: privateDetail },
+    { type: "block-end", index: 1, block: { type: "tool-call", arguments: privateDetail } },
+  ]) {
+    const llm = { async *stream() {
+      yield { type: "text-delta", index: 0, text: privateDetail };
+      yield chunk;
+      yield { type: "usage", usage: { inputTokens: 7, outputTokens: 3 } };
+      yield { type: "finish", reason: { kind: "stop" } };
+    } };
+    const outcome = await native.streamOnce({ llm, ...options });
+    assert.equal(outcome.ok, false);
+    assert.equal(outcome.code, "tool-calls");
+    assert.equal(outcome.usage.totalTokens, 10);
+    assert.doesNotMatch(JSON.stringify(outcome), /private fixture/);
+  }
+});

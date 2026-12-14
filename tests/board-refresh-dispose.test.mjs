@@ -6,7 +6,7 @@ import vm from "node:vm";
 // Run the shipped factory and the actual Cordis effect, not a reimplementation of unsubscribe.
 // Timer/event callbacks are kept by the fixture so events already queued before disposal can be replayed.
 const source = readFileSync(new URL("../client.js", import.meta.url), "utf8")
-  .replace("return { apply, inject:", "return { apply, subscribeBoardRefresh, requestBoardState, fetchToolCallDetail, inject:");
+  .replace("return { apply, inject:", "return { apply, subscribeBoardRefresh, requestBoardState, fetchToolCallDetail, describePendingInteraction, inject:");
 function fixture({ honorAbort = false } = {}) {
   let plugin, serial = 0;
   const streams = [], timers = new Map(), listeners = new Set(), requests = [];
@@ -113,34 +113,57 @@ test("shared transport stops at the last live surface, not on stale or sibling c
   nextOff(); stopHost(); assert.equal(f.timers.size, 0);
 });
 
+test("reusing an approval key and call id in one session isolates both in-flight reads and the completed cache", async () => {
+  const f = fixture(), stop = f.apply(), read = f.plugin.fetchToolCallDetail;
+  const request = { kind: "approval", key: "approval:1", callId: "a", toolName: "bash", answer() {} };
+  const describe = carrier => f.plugin.describePendingInteraction(carrier, "session", "Fixture");
+  const payload = command => ({ found: true, toolCall: { callId: "a", name: "bash", command } });
+  const original = describe(request), replacement = describe({ ...request });
+  assert.notEqual(original.key, replacement.key);
+  const delayed = read(original), joined = read(describe(request)), newer = read(replacement);
+  assert.equal(f.requests.length, 2, "only projections of the exact same carrier share a request");
+  f.requests[1].finish(null, payload("echo new"));
+  assert.equal((await newer).toolCall.command, "echo new");
+  f.requests[0].finish(null, payload("echo old"));
+  await Promise.all([delayed, joined]);
+  assert.equal((await read(replacement)).toolCall.command, "echo new");
+  const latest = read(describe({ ...request }));
+  assert.equal(f.requests.length, 3, "a new carrier never reads a completed preview from an older request");
+  f.requests[2].finish(null, payload("echo latest"));
+  assert.equal((await latest).toolCall.command, "echo latest");
+  stop();
+});
+
 test("a late command preview from a retired board never replaces the newer preview on reopen", async () => {
   const f = fixture(); f.apply();
-  const read=f.plugin.fetchToolCallDetail, payload = description => ({found:true,toolCall:{callId:"a",name:"example",description}});
-  const old=read("session","a"); const stop=f.apply();
-  const fresh=read("session","a"); f.requests[1].finish(null,payload("New")); await fresh;
+  const read=() => f.plugin.fetchToolCallDetail({ id:"session", callId:"a", key:"request" });
+  const payload = description => ({found:true,toolCall:{callId:"a",name:"example",description}});
+  const old=read(); const stop=f.apply();
+  const fresh=read(); f.requests[1].finish(null,payload("New")); await fresh;
   f.requests[0].finish(null,payload("Old")); await old;
-  assert.equal((await read("session","a")).toolCall.description,"New");
+  assert.equal((await read()).toolCall.description,"New");
   stop();
 });
 
 test("approval detail reads coalesce and a retired host or superseded retry cannot repopulate their cache", async () => {
-  const f = fixture(), old = f.apply(), read = f.plugin.fetchToolCallDetail;
+  const f = fixture(), old = f.apply();
+  const read = options => f.plugin.fetchToolCallDetail({ id:"one", callId:"a", key:"request" }, options);
   const current = {found:true,toolCall:{callId:"a",name:"example",description:"Current description"}};
   const stale = {found:true,toolCall:{callId:"a",name:"example",description:"Past description"}};
-  const first = read("one","a"), joined = read("one","a");
+  const first = read(), joined = read();
   assert.equal(f.requests.length,1,"share simultaneous reads of one preview");
   const stop = f.apply(); old();
   assert.equal(f.requests[0].signal.aborted,true);
-  const next = read("one","a"); f.requests[1].finish(null,current);
+  const next = read(); f.requests[1].finish(null,current);
   assert.equal((await next).toolCall.description,"Current description");
   f.requests[0].finish(null,stale);
   assert.equal((await first).found,false); assert.equal((await joined).found,false);
-  assert.equal((await read("one","a")).toolCall.description,"Current description");
-  const delayed = read("one","a",{fresh:true}), retry = read("one","a",{fresh:true});
+  assert.equal((await read()).toolCall.description,"Current description");
+  const delayed = read({fresh:true}), retry = read({fresh:true});
   f.requests[3].finish(null,{found:true,toolCall:{callId:"different",name:"example"}});
   assert.equal((await retry).found,false);
   f.requests[2].finish(null,stale); assert.equal((await delayed).found,false);
-  const last = read("one","a"); assert.equal(f.requests.length,5);
+  const last = read(); assert.equal(f.requests.length,5);
   f.requests[4].finish(null,current); assert.equal((await last).toolCall.description,"Current description");
   stop(); assert.equal(f.timers.size,0);
 });

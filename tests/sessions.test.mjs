@@ -24,6 +24,7 @@ import {
   isoDay,
   latestTodos,
   parseJsonlEvents,
+  sessionFileSignature,
   toolBrief,
 } from "../server/sessions.mjs";
 
@@ -119,6 +120,37 @@ test("discovery isolates malformed metadata and resolves duplicate logs determin
   assert.equal(discovery.sessions.find((session) => session.id === "sess-malformed").cwd, null);
   assert.equal(discovery.workspaces.find((workspace) => workspace.id === "first").title, "first");
   assert.equal(discovery.workspaces.find((workspace) => workspace.id === "first").sessionCount, 1);
+});
+
+test("v4 plaintext profiles read committed lines only and never choose between competing encodings", t => {
+  const home = tempDir(t), id = "plain", source = createSessionSource({ dshHome: home });
+  const dir = path.join(home, "sessions", "example", id);
+  const plain = path.join(dir, "session.v4.jsonl"), compressed = path.join(dir, SESSION_FILE_NAME);
+  fs.mkdirSync(dir, { recursive: true });
+  const rows = [
+    { type: "session", version: 4, id, createdAt: T0, isSeeded: false, delegationDepth: 0 },
+    evt("user/message", 0, T0, { content: "Verify plaintext support" }),
+    evt("turn/start", 1, T0 + 1, { turn: 1 }),
+    evt("turn/end", 2, T0 + 2, { turn: 1, reason: { kind: "completed" } }),
+  ];
+  fs.writeFileSync(plain, rows.map(lineOf).join("").trimEnd());
+  const [meta] = source.discover().sessions;
+  assert.equal(meta.file, plain);
+  assert.equal(source.loadParsed(meta).hasOpenTurn, true);
+  assert.equal(source.nativeArchiveReason(id), "unverified");
+  fs.appendFileSync(plain, "\n");
+  assert.equal(source.loadParsed(meta).lastTurnEnd.kind, "completed");
+  assert.equal(source.nativeArchiveReason(id), null);
+  fs.writeFileSync(compressed, framesOf(rows));
+  const ambiguous = source.discover({ verifyUniqueId: id });
+  assert.equal(ambiguous.duplicateId, true);
+  assert.equal(ambiguous.complete, false);
+  assert.deepEqual(ambiguous.sessions, []);
+  assert.equal(source.fileSigKey(plain), "");
+  assert.throws(() => source.loadParsed(meta), /invalid-session-file/);
+  assert.equal(source.nativeArchiveReason(id), "unverified");
+  fs.unlinkSync(plain);
+  assert.equal(source.discover().sessions[0].file, compressed);
 });
 
 test("an oversized session is rejected before loading while a neighboring log remains readable", (t) => {
@@ -367,7 +399,7 @@ test("discover: registry workspaces, session metadata, subagent lineage, synthet
   assert.equal(alpha.origin, "main");
   assert.equal(alpha.parentSession, null);
   assert.equal(alpha.turnCount, 2);
-  assert.equal(alpha.sigKey, `${alpha.sig.size}:${alpha.sig.mtimeMs}`);
+  assert.equal(alpha.sigKey, sessionFileSignature(fs.statSync(alpha.file)));
   assert.equal(alpha.diagnostics.badLines, 0);
 
   const child = discovery.sessions.find((session) => session.id === "sess-child");
@@ -581,7 +613,9 @@ test("loadParsed: a changed signature bypasses the cache and reparses fresh cont
   );
   const refreshed = source.discover().sessions.find((session) => session.id === "sess-alpha");
   assert.notEqual(refreshed.sigKey, alpha.sigKey, "the fixture must produce a new signature");
-  const second = source.loadParsed(refreshed);
+  const second = source.loadParsed(alpha);
+  assert.deepEqual(second.sig, refreshed.sig, "a stale lookup must not leak old metadata into a fresh parse");
+  assert.equal(second.sigKey, refreshed.sigKey);
   assert.notEqual(second, first);
   assert.equal(second.eventCount, first.eventCount + 1);
   assert.ok(second.users.some((user) => user.text.includes("追加的消息")));
@@ -591,6 +625,29 @@ test("loadParsed: a changed signature bypasses the cache and reparses fresh cont
   const third = source.loadParsed(alpha);
   assert.notEqual(third, first);
   assert.ok(third.users.some((user) => user.text.includes("追加的消息")));
+});
+
+test("loadParsed: equal-size restores preserving mtime cannot reuse a previous transcript", t => {
+  const home = tempDir(t), id = "restored";
+  const dir = path.join(home, "sessions", "ws", id), file = path.join(dir, "session.v4.jsonl");
+  fs.mkdirSync(dir, { recursive: true });
+  const restore = text => {
+    const rows = [{ type: "session", id }, evt("user/message", 0, T0, { content: text })];
+    fs.writeFileSync(file + ".new", rows.map(lineOf).join(""));
+    fs.utimesSync(file + ".new", new Date(T0), new Date(T0));
+    fs.renameSync(file + ".new", file);
+  };
+  restore("old");
+  const source = createSessionSource({ dshHome: home });
+  const original = source.discover().sessions[0];
+  assert.equal(source.loadParsed(original).users[0].text, "old");
+  restore("new");
+  const refreshed = source.discover().sessions[0];
+  assert.deepEqual(original.sig, refreshed.sig, "the restored file retains both size and mtime");
+  assert.notEqual(original.sigKey, refreshed.sigKey);
+  assert.equal(source.fileSigKey(original.file), refreshed.sigKey);
+  assert.equal(source.loadParsed(original).users[0].text, "new");
+  assert.equal(source.loadParsed(refreshed).users[0].text, "new");
 });
 
 test("loadParsed: meta-derived fields invalidate the cache without a file change", (t) => {
@@ -604,6 +661,16 @@ test("loadParsed: meta-derived fields invalidate the cache without a file change
   assert.notEqual(renamed, first, "a meta-only change must not reuse the old parse");
   // Same meta again is a hit (the cache still dedupes repeated parses).
   assert.equal(source.loadParsed({ ...alpha, title: "Renamed session" }), renamed);
+});
+
+test("loadParsed: the cache accepts zero but rejects invalid limits before eviction", t => {
+  const { home } = standardHome(t);
+  for (const parsedCacheLimit of [-1, Infinity, 0.5]) {
+    assert.throws(() => createSessionSource({ dshHome: home, parsedCacheLimit }), /invalid-session-cache-limit/);
+  }
+  const source = createSessionSource({ dshHome: home, parsedCacheLimit: 0 });
+  const [meta] = source.discover().sessions;
+  assert.notEqual(source.loadParsed(meta), source.loadParsed(meta));
 });
 
 test("loadParsed: the parse cache is bounded and evicts the least recently used entry", (t) => {
@@ -1450,6 +1517,117 @@ test("extractToolCallDetail extracts commands, targets, justifications and bound
   assert.equal(found.command, "ls -la");
   assert.equal(found.cwd, "/projects/alpha/sub");
   assert.equal(source.findToolCall(parsed, "missing-call"), null);
+});
+
+test("v4 execution roots are inherited across forks but remote writes and fork closers never become local evidence", t => {
+  const home = tempDir(t), source = createSessionSource({ dshHome: home }), id = "forked-root";
+  const local = path.join(home, "checkout");
+  fs.mkdirSync(path.join(local, ".git"), { recursive: true });
+  fs.writeFileSync(path.join(local, ".git", "HEAD"), "ref: refs/heads/example\n");
+  for (const name of ["remote.txt", "aliased.txt", "local.txt", "failed.txt"]) fs.writeFileSync(path.join(local, name), name);
+  const now = Date.now() - 1000;
+  const rows = [{ type: "session", id, version: 4, origin: "side", cwd: home, isSeeded: true, delegationDepth: 0 }];
+  const append = (type, data) => rows.push(evt(type, rows.length - 1, now + rows.length, data));
+  const write = (callId, args, isError = false) => {
+    append("tool/call", { name: "write", callId, arguments: JSON.stringify(args) });
+    append("tool/result", { message: { source: { kind: "tool", callId }, isError, content: [] } });
+  };
+  append("workspace-root/change", { cwd: home, host: { id: "build-worker", cwd: local } });
+  append("turn/start", { turn: 1 });
+  append("step/start", { turn: 1, step: 1 });
+  append("tool/call", { name: "read", callId: "parent" });
+  append("session/end-seed", { inherited: true });
+  append("tool/result", { message: { id: "forked-tool-result-parent-5", isError: true, source: { kind: "tool", callId: "parent" },
+    content: [{ type: "text", text: "Inherited call did not finish" }] } });
+  append("step/end", { turn: 1, step: 1 });
+  append("turn/end", { turn: 1, reason: { kind: "forked" } });
+  append("turn/start", { turn: 2 });
+  append("user/message", { content: "Prepare the reports" });
+  write("remote", { path: "remote.txt" });
+  append("deliverables/presented", { files: [{ path: path.join(local, "remote.txt") }] });
+  append("workspace-root/change", { cwd: home, host: { id: "x".repeat(401), cwd: local } });
+  append("tool/call", { name: "bash", callId: "invalid", arguments: '{"command":"pwd"}' });
+  append("workspace-root/change", { cwd: local });
+  write("aliased", { path: "aliased.txt", host: "named-host" });
+  write("failed", { path: "failed.txt" }, true);
+  write("success", { path: "local.txt" });
+  writeSessionAt(home, "example", id, framesOf(rows));
+  const parsed = source.loadParsed(source.discover().sessions[0]);
+  const remote = source.findToolCall(parsed, "remote");
+  assert.equal(remote.hostId, "build-worker");
+  assert.equal(remote.cwd, local);
+  assert.equal(remote.approvalContextComplete, true);
+  assert.equal(source.findToolCall(parsed, "invalid").approvalContextComplete, false);
+  assert.equal(source.findToolCall(parsed, "aliased").approvalContextComplete, false);
+  assert.equal(source.findToolCall(parsed, "success").hostId, undefined);
+  assert.equal(source.findToolCall(parsed, "success").cwd, local);
+  assert.equal(parsed.lastTurnEnd, null);
+  assert.equal(parsed.toolResults.some(row => row.toolCallId === "parent"), false);
+  assert.deepEqual(parsed.errors.map(error => error.source), ["tool"]);
+  assert.deepEqual(extractArtifacts(parsed).map(item => item.path), ["checkout/local.txt"]);
+  assert.deepEqual(source.metaFromParsed(parsed).recentWrites.map(item => item.path), ["local.txt"]);
+  assert.deepEqual(toolBrief(parsed).files, ["checkout/local.txt"]);
+  assert.doesNotMatch(buildDigest(parsed), /remote\.txt|failed\.txt|aliased\.txt|forked/);
+});
+
+test("each finished tool call keeps its own result even when a later step reuses its id or prunes history", t => {
+  const home = tempDir(t), source = createSessionSource({ dshHome: home }), id = "reused-id";
+  const now = Date.now() - 1000, callId = "reused";
+  fs.mkdirSync(path.join(home, ".git"));
+  fs.writeFileSync(path.join(home, ".git", "HEAD"), "ref: refs/heads/example\n");
+  const rows = [{ type: "session", id, cwd: home, version: 4, createdAt: now, isSeeded: false, delegationDepth: 0 }];
+  function append(type, data, extra) {
+    const seq = rows.length - 1;
+    rows.push({ ...evt(type, seq, now + seq, data), ...extra });
+    return seq;
+  }
+  append("turn/start", { turn: 1 });
+  const call = (step, name, file, isError) => {
+    fs.writeFileSync(path.join(home, file), file);
+    const position = { turn: 1, step }, args = JSON.stringify({ path: file });
+    append("step/start", position);
+    append("assistant/message", { ...position, message: { content: [{ type: "tool-call", name, id: callId, arguments: args }] } });
+    const seq = append("tool/call", { ...position, name, callId, arguments: args });
+    const data = { ...position, message: { toolCallId: callId, source: { kind: "tool", callId }, isError, content: [] } };
+    const result = append("tool/result", data, { surfaceOp: "append", sourceEventSeqs: [seq] });
+    append("step/end", position);
+    return { result, data };
+  };
+  call(1, "write", "first.txt", false);
+  const failed = call(2, "edit", "failed.txt", true);
+  call(3, "write", "last.txt", false);
+  append("tool/result", failed.data,
+    { surfaceOp: { op: "replace", startSeq: failed.result, endSeq: failed.result }, sourceEventSeqs: [failed.result] });
+  writeSessionAt(home, "example", id, framesOf(rows));
+  const parsed = source.loadParsed(source.discover().sessions[0]);
+  assert.deepEqual(parsed.toolCalls.map(c => c.seq), [3, 8, 13]);
+  assert.deepEqual(parsed.toolResults.map(r => r.callSeq), [3, 8, 13]);
+  assert.equal(parsed.errors.length, 1);
+  assert.equal(source.findToolCall(parsed, callId).path, "last.txt");
+  assert.deepEqual(source.readApiEvents(parsed).filter(e => e.role === "tool").map(e => e.toolName), ["write", "edit", "write"]);
+  assert.deepEqual(extractArtifacts(parsed).map(item => item.path), ["last.txt", "first.txt"]);
+  assert.deepEqual(source.metaFromParsed(parsed).recentWrites.map(item => item.path), ["last.txt", "first.txt"]);
+  assert.deepEqual(toolBrief(parsed).files, ["first.txt", "last.txt"]);
+});
+
+test("a native turn may start at seq zero and retain its own recent writes", t => {
+  const home = tempDir(t), source = createSessionSource({ dshHome: home }), id = "first-turn";
+  const now = Date.now() - 1000;
+  fs.mkdirSync(path.join(home, ".git"));
+  fs.writeFileSync(path.join(home, ".git", "HEAD"), "ref: refs/heads/example\n");
+  fs.writeFileSync(path.join(home, "draft.txt"), "draft");
+  writeSessionAt(home, "example", id, framesOf([
+    { type: "session", id, cwd: home, version: 4, createdAt: now, isSeeded: false, delegationDepth: 0 },
+    evt("turn/start", 0, now, { turn: 1 }),
+    evt("step/start", 1, now + 1, { turn: 1, step: 1 }),
+    evt("user/message", 2, now + 2, { content: "Build the first draft" }),
+    evt("tool/call", 3, now + 3, { name: "write", callId: "draft", arguments: '{"path":"draft.txt"}' }),
+    evt("tool/result", 4, now + 4, { message: { source: { kind: "tool", callId: "draft" }, isError: false } }),
+  ]));
+  const parsed = source.loadParsed(source.discover().sessions[0]);
+  assert.equal(parsed.hasOpenTurn, true);
+  assert.equal(parsed.isLive, true);
+  assert.deepEqual(source.metaFromParsed(parsed).recentWrites.map(item => item.path), ["draft.txt"]);
 });
 
 test("session digest and deliverables follow directory changes and only files enter the artifact list", (t) => {

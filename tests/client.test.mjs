@@ -64,7 +64,7 @@ function loadClient(services, { snapshot, view = "attention", filters, prefs, cl
     "return { apply, useBoardData, command, draftChanges, chatContext, floatingSummary, floatingReview, canAcceptTask, canAcceptReview, subscribeBoardRefresh, normalizePrefs, quickCapturePayload, " +
     "folderGlyph, folderColor, t, STATUS_META, FLOAT_TABS, displayLocale, TimelineView, shortTime, analyzeErrorToast, " +
     "markdownBlocks, renderInline, taskChatReference, ArtifactsView, artifactCatalog, artifactRowsForType, taskTools, timelineEvents, ProjectOverview, projectSnapshot, suggestedSourceScope, TaskCollection, taskCollectionRows, TaskLinks, taskPickerOptions, MaintenanceView, SettingsModal, settingsChanges, scanProgressInfo, createTaskSearch, " +
-    "describePendingInteraction, collectLiveApprovals, settleInteraction, fetchToolCallDetail, PendingInteractionCard, ApprovalModal, ApprovalStrip, TaskCard, TaskDrawer, OptionPills, IdeaPad, NewTaskModal, BoardSkeleton, ContinueTaskModal, ProjectsView, inject:") : source;
+    "describePendingInteraction, collectLiveApprovals, settleInteraction, fetchToolCallDetail, PendingInteractionCard, ApprovalModal, ApprovalStrip, TaskCard, TaskDrawer, OptionPills, IdeaPad, NewTaskModal, BoardSkeleton, ContinueTaskModal, localContinuePrompt, ProjectsView, inject:") : source;
   vm.runInNewContext(script, context, { filename: "client.js" });
   plugin.apply({
     get: (name) => name === "locale" ? services.locale || { getSnapshot: () => ({ active: "zh" }) } : services[name],
@@ -457,6 +457,11 @@ test("artifact preview enters its source session from the global panel and prese
   assert.equal(await host.openResource("delivery", "/checkout with space/report #1.md"), true);
   assert.equal(mounted, "delivery");
   assert.deepEqual(opened, ["dsh-resource://file/session/delivery//checkout%20with%20space/report%20%231.md"]);
+  assert.equal(await host.openResource("other", "\ud800broken.md"), false);
+  assert.equal(await host.openResource("other", "bad\0file"), false);
+  assert.equal(mounted, "delivery", "malformed preview paths must not change the selected session");
+  assert.equal(await host.openResource("import:delivery", "C:\\reports\\a:b #?.md"), true);
+  assert.equal(opened.at(-1), "dsh-resource://file/session/import:delivery/C:/reports/a:b%20%23%3F.md");
 });
 
 test("artifact previews wait for their own sidebar and the latest request wins", async () => {
@@ -533,6 +538,11 @@ test("artifact menus preserve the file name and complete host path even when a f
   await items.find((item) => item.label === "复制文件名").run();
   await items.find((item) => item.label === "复制完整路径").run();
   assert.deepEqual(copied, ["完整交付报告 #1.md", path]);
+  const previews = [];
+  const available = entry.type({ ...entry.props, artifact: { ...entry.props.artifact, missing: false },
+    host: { openResource(...args) { previews.push(args); return true; } } });
+  await available.children[0].props.onClick();
+  assert.deepEqual(previews, [["origin", path]], "a moved workspace must not redirect the preview to a same-named file");
 });
 
 test("the main toolbar keeps views and filters in one row and scan details in the scan tooltip", () => {
@@ -889,6 +899,30 @@ test("floating summaries share the acceptance rule and exclude historical and ar
   assert.deepEqual(Array.from(summary.running, (row) => row.task.id), ["active"]);
 });
 
+test("a deliverable with verification pending remains a review and requires an explicit decision in details", () => {
+  const {plugin} = loadClient({}, {inspect:true});
+  const now=Date.now();
+  const base={status:"in_progress",title:"Review output",lastActivityAt:now,primarySessionId:"source",
+    artifacts:[{kind:"deliverable",name:"result.md",path:"result.md"}]};
+  const tasks=[
+    {...base,id:"pending",attention:"review",sessionContext:{sessionId:"source",verificationPending:true}},
+    {...base,id:"stale",attention:"acceptance",sessionContext:{sessionId:"source",verificationPending:true}},
+    {...base,id:"partial",attention:"review",sessionContext:{sessionId:"source",progressUnconfirmed:true}},
+    {...base,id:"moved",attention:null,lockedFields:["status"],sessionContext:{sessionId:"source",verificationPending:true}},
+    {...base,id:"revision",needsAcceptanceReview:true,sessionContext:{sessionId:"source",verificationPending:true}},
+    {...base,id:"ready",attention:"review",sessionContext:{sessionId:"source"}},
+  ];
+  const summary=plugin.floatingSummary(tasks,new Map(),30,now);
+  assert.deepEqual(Array.from(summary.acceptance,row=>row.task.id),["ready"]);
+  for(const id of ["pending","stale","partial","moved","revision"]) {
+    const {task,signal}=summary.attention.find(row=>row.task.id===id);
+    assert.equal(signal.kind,"review");
+    assert.equal(signal.label,id==="partial"?"待确认进度":"待验证");
+    if(id!=="partial") assert.equal(signal.text,"补齐验证并核对结果");
+    assert.equal(plugin.canAcceptTask(task),true,"the user can still review and confirm directly");
+  }
+});
+
 test("floating acceptance orders by delivery time even after a recent manual edit", () => {
   const { plugin } = loadClient({}, { inspect: true });
   const now = Date.now();
@@ -906,7 +940,7 @@ test("floating preview uses the delivery source while title modifiers use the pr
   const task = { id: "ready", title: "待验收任务", status: "in_progress", attention: "acceptance",
     primarySessionId: "primary", workspaceTitle: "工作区一", acceptanceCriteria: "检查报告",
     sessions: [{ id: "primary" }, { id: "delivery" }],
-    artifacts: [{ kind: "deliverable", path: "report.md", sessionId: "delivery" }] };
+    artifacts: [{ kind: "deliverable", path: "report.md", absPath: "/original/report.md", sessionId: "delivery" }] };
   const missing = { ...task, id: "missing", title: "缺少文件的任务",
     artifacts: [{ ...task.artifacts[0], missing: true }] };
   const { host, registrations } = loadClient({
@@ -934,7 +968,7 @@ test("floating preview uses the delivery source while title modifiers use the pr
   missingButtons.find((button) => renderedText(button) === "打开来源").props.onClick();
   assert.deepEqual(opened, ["primary", "primary", "delivery"]);
   await preview.props.onClick();
-  assert.deepEqual(resources, ["dsh-resource://file/session/delivery/report.md"]);
+  assert.deepEqual(resources, ["dsh-resource://file/session/delivery//original/report.md"]);
 });
 
 test("floating running preview shows three cards and offers to show the rest", () => {
@@ -1713,7 +1747,8 @@ test("attention offers bulk review organization and list supports review filter 
     });
   };
   // A review label is not permission to accept a live task or one without acceptance evidence.
-  for (const blocked of [{ runningSessions: 1 }, { pendingSessions: [{ id: "waiting" }] }, { acceptanceCriteria: "" }]) {
+  for (const blocked of [{ runningSessions: 1 }, { pendingSessions: [{ id: "waiting" }] }, { acceptanceCriteria: "" },
+    {sessionContext:{verificationPending:true}}, {sessionContext:{progressUnconfirmed:true}}]) {
     const mixed = selectedList(tasks.map(task => task.id === "r2" ? { ...task, ...blocked } : task));
     assert.ok(![...elements(mixed)].some(n => n.type === "button" && renderedText(n) === "批量验收"));
   }
@@ -1920,6 +1955,89 @@ test("describePendingInteraction and settleInteraction support tool approval, pl
   assert.equal(legacy.label, "待审批");
 });
 
+test("DSH rc.2 reads the live plan detail and the exact named option, leaving recorded and ambiguous questions passive", async () => {
+  const { plugin } = loadClient({}, { inspect: true });
+  const sent = [];
+  let channel = "waterfall";
+  const question = {
+    id: "plan-review", question: "Approve this plan?", detail: "# Plan\n" + "step\n".repeat(100) + "last line",
+    options: [{ label: "Keep planning" }, { label: "Approve" }],
+    intent: { kind: "plan-review", approve: "Approve", callId: "plan-call" },
+  };
+  const carrier = { kind: "plan-review", key: "question:plan", sessionId: "source", questions: [question],
+    snapshot: () => ({ channel, closed: false }), answer: value => sent.push(value) };
+  const describe = (overrides = {}) => plugin.describePendingInteraction({ ...carrier, ...overrides }, "source", "Session");
+  const item = describe();
+  assert.equal(item.callId, "plan-call");
+  assert.equal(item.planMarkdown, question.detail);
+  assert.equal(item.canAnswer(), true);
+  for (const invalid of [
+    { sessionId: "someone-else" }, { review: [] }, { review: [{ id: "plan-review", selected: ["Approve"] }] },
+    { questions: [question, question] }, { questions: [{ ...question, multiSelect: true }] },
+    { questions: [{ ...question, detail: "  " }] }, { questions: [{ ...question, intent: { kind: "approval", approve: "Approve" } }] },
+    ...[[], [{ label: "Keep planning" }], [{ label: "Approve" }, { label: "Approve" }], [...question.options, { label: "Edit" }]]
+      .map(options => ({ questions: [{ ...question, options }] })),
+  ]) {
+    const passive = describe(invalid);
+    assert.equal(passive.canAct, false);
+    assert.equal((await plugin.settleInteraction(passive, "allow")).ok, false);
+  }
+  channel = "none";
+  assert.equal((await plugin.settleInteraction(item, "allow")).stale, true);
+  channel = "waterfall";
+  let dismissed = false;
+  for (const receipt of [false, { ok: false }]) {
+    const refused = describe({ snapshot: () => ({ channel: "rpc", closed:false }), answer: async () => receipt, dismiss: () => { dismissed = true; } });
+    assert.equal((await plugin.settleInteraction(refused, "allow")).ok, false);
+  }
+  assert.equal(dismissed, false);
+  assert.equal((await plugin.settleInteraction(item, "typo")).ok, false);
+  assert.equal((await plugin.settleInteraction(item, "allow")).ok, true);
+  assert.deepEqual(JSON.parse(JSON.stringify(sent)), [{ answers: [{ id: "plan-review", selected: ["Approve"] }] }]);
+});
+
+test("DSH rc.2 only offers CUA decisions named in this request and separates system input from app permissions", async () => {
+  const { plugin } = loadClient({}, { inspect: true });
+  const sent = [];
+  const intent = { kind: "approval", approve: "Allow for this session", reject: "Deny", subject: { name: "Fixture" },
+    remember: { approve: "Always allow", reject: "Always deny" } };
+  const options = ["Always deny", "Deny", "Always allow", "Allow for this session"].map(label => ({ label }));
+  const describe = overrides => plugin.describePendingInteraction({
+    kind: "question", sessionId: "s", questions: [{ id: "cua-app-access", question: "Allow?", detail: "Scope", intent, options, ...overrides }],
+    snapshot: () => ({ channel: "waterfall", closed: false }), answer: value => sent.push(value.answers[0].selected[0]),
+  }, "s", "Fixture");
+  for (const bad of [{ id:"unknown" }, { id:"cua-system-input" }, { detail:"" }, { multiSelect:true }, { options: options.slice(1) },
+    { intent:{ ...intent, subject:undefined } }, { intent:{ ...intent, remember: { approve: "Deny", reject: "Always deny" } } }]) {
+    assert.equal(describe(bad).canAct, false);
+  }
+  const item = describe({});
+  assert.equal((await plugin.settleInteraction(item, "allow")).message, "已允许本次会话使用");
+  assert.equal((await plugin.settleInteraction(item, "alwaysReject")).message, "已设为始终拒绝");
+  const input = describe({ id: "cua-system-input", intent: { kind: "approval", approve: intent.approve, reject: intent.reject },
+    options: [{ label: intent.approve }, { label: intent.reject }] });
+  assert.equal(input.systemInput, true);
+  assert.equal(input.always, null);
+  assert.equal((await plugin.settleInteraction(input, "always")).ok, false);
+  assert.equal((await plugin.settleInteraction(input, "reject")).ok, true);
+  assert.deepEqual(sent, ["Allow for this session", "Always deny", "Deny"]);
+});
+
+test("approval previews identify the execution host and disable grants for incomplete or mismatched receipts", async () => {
+  let toolCall;
+  const { plugin } = loadClient({}, { inspect: true, fetch: async () => ({
+    ok: true, json: async () => ({ok: true, found: true, toolCall}),
+  }) });
+  for (const patch of [{}, { hostId: null }, { name: "other" }, { truncated: true }]) {
+    toolCall = { callId: "call", name: "bash", hostId: "remote-fixture", cwd: "/demo", command: "echo demo", approvalContextComplete: true, ...patch };
+    const item = plugin.describePendingInteraction({ kind: "approval", toolName: "bash", callId: "call", answer() {} }, "s", "Fixture");
+    await plugin.fetchToolCallDetail(item);
+    const card = plugin.PendingInteractionCard({ item, openSession() {} });
+    if (toolCall.hostId) assert.match(renderedText(card), /执行主机：remote-fixture/);
+    const allow = [...elements(card)].find(node => node.type === "button" && renderedText(node) === "允许一次");
+    assert.equal(allow.props.disabled, Object.keys(patch).length > 0);
+  }
+});
+
 test("settleInteraction guards against concurrent duplicate clicks and unlocks after failure", async () => {
   const { plugin } = loadClient({}, { inspect: true });
   let release;
@@ -2076,7 +2194,7 @@ test("board banner, task card action bar, attention card, and floating strip wir
   assert.equal(rejectBtn.props.disabled, false);
   await allowBtn.props.onClick();
   assert.deepEqual(decisions, []);
-  await plugin.fetchToolCallDetail("sess-live", "call-live-1");
+  await plugin.fetchToolCallDetail(enrichedTask.pendingSessions[0]);
   const withContext = plugin.PendingInteractionCard({ item: enrichedTask.pendingSessions[0], openSession: () => {}, pushToast: (text, tone) => toasts.push([text, tone]) });
   const allowWithContext = [...elements(withContext)].find((node) => node.type === "button" && renderedText(node) === "允许一次");
   assert.equal(allowWithContext.props.disabled, false);
@@ -2125,13 +2243,14 @@ test("board banner, task card action bar, attention card, and floating strip wir
       return { ok: true, json: async () => ({ ok: true, found: true, toolCall: { callId: "call-99", name: "bash", command: "ls -la" } }) };
     },
   });
-  const firstFetch = await fetchPlugin.fetchToolCallDetail("sess-1", "call-99");
-  const secondFetch = await fetchPlugin.fetchToolCallDetail("sess-1", "call-99");
+  const preview = fetchPlugin.describePendingInteraction({ kind: "approval", callId: "call-99" }, "sess-1", "Fixture");
+  const firstFetch = await fetchPlugin.fetchToolCallDetail(preview);
+  const secondFetch = await fetchPlugin.fetchToolCallDetail(preview);
   assert.equal(firstFetch.found, true);
   assert.equal(firstFetch.toolCall.command, "ls -la");
   assert.equal(secondFetch.toolCall.command, "ls -la");
   assert.equal(fetchCount, 1, "cached tool-call hits do not re-fetch");
-  const freshFetch = await fetchPlugin.fetchToolCallDetail("sess-1", "call-99", { fresh: true });
+  const freshFetch = await fetchPlugin.fetchToolCallDetail(preview, { fresh: true });
   assert.equal(freshFetch.found, true);
   assert.equal(fetchCount, 2, "fresh reload bypasses cache");
 });
@@ -2175,7 +2294,6 @@ test("approval audit hardening: CUA least-privilege primary button, elevated san
       }),
     }),
   });
-  await permPlugin.fetchToolCallDetail("sess-elev", "call-elev");
   const elevItem = permPlugin.describePendingInteraction({
     key: "approval:elev",
     kind: "approval",
@@ -2185,6 +2303,7 @@ test("approval audit hardening: CUA least-privilege primary button, elevated san
     answerable: true,
     async answer() {},
   }, "sess-elev", "提权会话");
+  await permPlugin.fetchToolCallDetail(elevItem);
   const elevCard = permPlugin.PendingInteractionCard({ item: elevItem, openSession: () => {}, pushToast: () => {} });
   const elevText = renderedText(elevCard);
   assert.match(elevText, /danger-full-access/);
@@ -2331,8 +2450,8 @@ test("settings drafts only send edited fields and workspace changes", () => {
 });
 
 test("plan approval requires opening the plan in the same request card", async () => {
-  const decisions = [];
-  const { plugin, seedNextState } = loadClient({}, { inspect: true });
+  const decisions = [], changes = [];
+  const { plugin, seedNextState } = loadClient({}, { inspect: true, onState: value => changes.push(value) });
   const item = { kind: "plan-review", id: "session", key: "review-key", canAct: true, canAnswer: () => true,
     planMarkdown: "# Plan\nRun locally", allow: async () => decisions.push("approved") };
   const render = () => plugin.PendingInteractionCard({ item, openSession() {}, pushToast() {} });
@@ -2341,7 +2460,11 @@ test("plan approval requires opening the plan in the same request card", async (
   assert.ok(before.props.disabled);
   await before.props.onClick();
   assert.deepEqual(decisions, []);
-  seedNextState(item.planMarkdown);
+  [...elements(render())].find(node => node.type === "button" && renderedText(node) === "展开完整方案").props.onClick();
+  const expanded = changes.pop();
+  seedNextState({ ...expanded, key: "other" });
+  assert.equal(find(render()).props.disabled, true);
+  seedNextState(expanded);
   const after = find(render());
   assert.equal(after.props.disabled, false);
   await after.props.onClick();
@@ -2534,6 +2657,56 @@ test("TaskDrawer offers compact inline edits, the lock badge, and prev/next navi
     op: "task.update",
     payload: { id: "t2", patch: { projectId: "p2" }, expectedUpdatedAt: task.updatedAt },
   });
+});
+
+test("status locking keeps the current status and all unrelated locks without starting an assessment", async () => {
+  const writes = [];
+  const task = {id:"t1", title:"Verify result", origin:"auto", status:"in_progress", lockedFields:["progress"], progress:35,
+    primarySessionId:"s1", updatedAt:"2026-12-14T09:00:00Z"};
+  const { plugin } = loadClient({}, { inspect:true, fetch:async (_url,options) => {
+    const request = JSON.parse(options.body);
+    writes.push(request);
+    return {ok:true,json:async () => ({ok:true,data:{...task,lockedFields:request.op === "task.update" ? ["progress","status"] : ["progress"]}})};
+  }});
+  const render = (overrides={}) => [...elements(plugin.TaskDrawer({ task:{...task,...overrides}, tasks:[task], workspaces:[],
+    ctxProps:{}, settings:{}, onChanged:async () => {}, onClose:() => {}, pushToast:() => {} }))];
+  const shortcut = nodes => nodes.find(item => item.props?.className === "sk-status-protection");
+  const action = nodes => [...elements(shortcut(nodes))].find(item => item.type === "button");
+  assert.ok(renderedText(shortcut(render())).includes("自动判断"));
+  const pin = action(render());
+  assert.equal(renderedText(pin),"固定状态");
+  await Promise.all([pin.props.onClick(),pin.props.onClick()]);
+  const unpin = action(render({lockedFields:["progress","status"]}));
+  assert.equal(renderedText(unpin),"恢复自动判断");
+  await unpin.props.onClick();
+  await action(render({updatedAt:" "})).props.onClick();
+  assert.deepEqual(writes,[
+    {op:"task.update",payload:{id:task.id,expectedUpdatedAt:task.updatedAt,patch:{},lockFields:["status"]}},
+    {op:"task.unlock",payload:{id:task.id,expectedUpdatedAt:task.updatedAt,fields:["status"]}},
+  ]);
+  assert.equal(shortcut(render({archived:true})),undefined);
+  assert.ok(renderedText(shortcut(render({origin:"manual"}))).includes("重判可更新"));
+  assert.ok(renderedText(shortcut(render({primarySessionId:null}))).includes("未固定"));
+});
+
+test("a checked plan pending verification supplies no numeric progress to the card or local continuation", () => {
+  const { plugin } = loadClient({}, {inspect:true});
+  const task = {id:"t1", title:"Check delivered files", status:"in_progress", primarySessionId:"s1", progress:100,
+    sessionContext:{sessionId:"s1",verificationPending:true}, subtasks:[{id:"a",text:"Produce files",done:true}]};
+  const card = item => plugin.TaskCard({task:item,taskActions:{handlers:()=>({}),button:()=>null}});
+  for (const item of [task, {...task,subtasks:[]}, {...task,lockedFields:["status"]},
+    {...task,progress:null,lockedFields:["progress"]}]) {
+    assert.match(renderedText(card(item)),/待验证/);
+    assert.ok(![...elements(card(item))].some(node=>node.props?.role === "progressbar"));
+    const prompt = plugin.localContinuePrompt(item,"continue","s1");
+    assert.match(prompt,/当前进度：待验证/);
+    assert.doesNotMatch(prompt,/0%|1\/1/);
+  }
+  const manual = {...task,lockedFields:["progress"],progress:43};
+  assert.match(renderedText(card(manual)),/手动 43%/);
+  assert.match(plugin.localContinuePrompt(manual,"continue","s1"),/当前进度：手动 43%/);
+  const incomplete = {...task,subtasks:[...task.subtasks,{id:"b",text:"Review",done:false}]};
+  assert.match(renderedText(card(incomplete)),/子任务 1\/2/);
 });
 
 test("Wave 2 UI/UX hardening: initialEditing preserved, inline idea delete confirm, ApprovalStrip siblings, narrow project CSS", () => {

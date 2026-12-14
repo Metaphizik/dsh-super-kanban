@@ -1,4 +1,5 @@
 import { analysisText } from "./analysis-text.mjs";
+import { readSqliteSession, segmentRoute, sqliteCatalog, sqliteHasSession, sqliteSignature } from "./session-sqlite.mjs";
 import { changedGoal, projectedGoal } from "./session-goal.mjs";
 import { currentLanguage, t } from "./i18n.mjs";
 /**
@@ -13,7 +14,7 @@ import { currentLanguage, t } from "./i18n.mjs";
  *
  * Layout (read-only):
  *   $DSH_HOME/storages/workspace.json                                   workspace registry
- *   $DSH_HOME/sessions/<escaped-path>/<session-id>/session.v4.jsonl.zstd
+ *   $DSH_HOME/sessions/<escaped-path>/<session-id>/session.v4.jsonl[.zstd]
  *   $DSH_HOME/storages/session_projcache/sessions/<session-id>.json    title/turn cache
  *
  * The session log is NOT a single zstd frame: DSH appends one frame per write,
@@ -26,8 +27,9 @@ import zlib from "node:zlib";
 import crypto from "node:crypto";
 
 const ZSTD_MAGIC = Buffer.from([0x28, 0xb5, 0x2f, 0xfd]);
-export const SESSION_FILE_NAME = "session.v4.jsonl.zstd";
-export const NATIVE_IDENTITY_REV = 2;
+const PLAIN_SESSION_FILE_NAME = "session.v4.jsonl";
+export const SESSION_FILE_NAME = PLAIN_SESSION_FILE_NAME + ".zstd";
+export const NATIVE_IDENTITY_REV = 3;
 
 // Keep the historical end for timelines and pending owner requests. It cannot
 // certify work started later, even after a writer lock has expired.
@@ -54,6 +56,33 @@ const PROJCACHE_DIR = ["storages", "session_projcache", "sessions"];
 const PARSED_CACHE_LIMIT = 6;
 const MAX_COMPRESSED_SESSION_BYTES = 64 * 1024 * 1024;
 const MAX_DECODED_SESSION_BYTES = 128 * 1024 * 1024;
+
+// File restoration can preserve length and mtime while replacing every
+// message. Reuse the stat already needed at discovery, read and apply time.
+export function sessionFileSignature(stat) {
+  return `${stat.size}:${stat.mtimeMs}:${stat.dev}:${stat.ino}:${stat.ctimeMs}`;
+}
+
+// JSONL compression is profile-specific. When both encodings are present
+// the newest mtime need not identify the active transcript.
+export function alternateSessionLog(file) {
+  const name = path.basename(file);
+  const other = name === SESSION_FILE_NAME ? PLAIN_SESSION_FILE_NAME : name === PLAIN_SESSION_FILE_NAME ? SESSION_FILE_NAME : null;
+  return other && path.join(path.dirname(file), other);
+}
+
+function hasAlternateLog(file) {
+  const other = alternateSessionLog(file);
+  return other !== null && Boolean(fs.lstatSync(other, { throwIfNoEntry: false }));
+}
+
+function readPlainLog(bytes, complete) {
+  // DSH commits plaintext records at LF. A parseable partial tail may
+  // already contain a whole JSON value but cannot certify an idle turn.
+  const end = bytes.lastIndexOf(10) + 1;
+  if (complete && end !== bytes.length) throw new Error("incomplete-session-log");
+  return new TextDecoder("utf-8", { fatal: true }).decode(bytes.subarray(0, end));
+}
 /** Injected user-role events that are useful context but not human requests. */
 const ASYNC_SIGNAL_KINDS = new Set(["agent-message", "subagent-settled", "tool-jobs", "model-selection"]);
 
@@ -320,7 +349,7 @@ function basenameOf(p) {
  * @property {string} file
  * @property {string} dir
  * @property {{size:number, mtimeMs:number}} sig
- * @property {string} sigKey   `${size}:${mtimeMs}`
+ * @property {string} sigKey   JSONL file identity or SQLite session head
  * @property {string} title
  * @property {number} createdAt
  * @property {string} cwd
@@ -349,6 +378,26 @@ const DIGEST_MAX_BYTES = 1500;
 const TOOL_CALL_COMMAND_LIMIT = 4000;
 const TOOL_CALL_SUMMARY_LIMIT = 2000;
 const TOOL_CALL_TEXT_LIMIT = 600;
+
+// DSH's workspace-root/change keeps the local project in cwd, even when
+// subsequent tools target a different machine. Preserve an invalid selection
+// as unknown, never as a fallback to local execution.
+export function workspaceRootContext(data) {
+  const remote = data?.host !== undefined;
+  const cwd = remote ? data.host?.cwd : data?.cwd;
+  const id = data?.host?.id;
+  if (typeof cwd !== "string" || !path.isAbsolute(cwd) || cwd.includes("\0") ||
+      (remote && (typeof id !== "string" || !id.trim() || id.trim() !== id || id.length > 200 || /[\p{Cc}\p{Cf}]/u.test(id)))) {
+    return { cwd: null, hostId: null };
+  }
+  return remote ? { cwd, hostId: id } : { cwd };
+}
+
+// The optional parameter style supplies a host alias per call, without
+// recording a directory. Never infer that alias's cwd from the local header.
+function explicitHost(call, args) {
+  return ["read", "write", "edit", "apply_patch", "bash", "pwsh", "run_code"].includes(call.name) && Object.hasOwn(args, "host");
+}
 
 function parseToolArgs(call) {
   if (call?.args && typeof call.args === "object" && !Array.isArray(call.args)) return call.args;
@@ -401,7 +450,8 @@ export function extractToolCallDetail(call) {
   const command = preserveText(rawCommand, TOOL_CALL_COMMAND_LIMIT);
   const targetPath = nonEmpty(args.path || args.file_path || args.filePath || args.file, 400);
   const cwdKey = ["cwd", "workdir", "working_directory"].find((key) => typeof args[key] === "string" && args[key].trim());
-  const rawCwd = cwdKey ? args[cwdKey] : call.cwd;
+  const unknownTarget = call.hostId === null || explicitHost(call, args);
+  const rawCwd = unknownTarget ? null : cwdKey ? args[cwdKey] : call.cwd;
   const cwd = nonEmpty(rawCwd, 400);
   const description = nonEmpty(args.description, TOOL_CALL_TEXT_LIMIT);
   const justification = nonEmpty(args.justification, TOOL_CALL_TEXT_LIMIT);
@@ -439,12 +489,13 @@ export function extractToolCallDetail(call) {
     command,
     path: targetPath,
     cwd,
+    ...(unknownTarget ? { hostId: null } : call.hostId ? { hostId: call.hostId } : {}),
     description,
     justification,
     sandboxPermissions,
     argsPreview,
     truncated,
-    approvalContextComplete: command ? Boolean(cwd && serializedArgs && !truncated) : argumentPreviewComplete && !truncated,
+    approvalContextComplete: !unknownTarget && (command ? Boolean(cwd && serializedArgs && !truncated) : argumentPreviewComplete && !truncated),
     seq: Number.isInteger(call.seq) && call.seq > 0 ? call.seq : null,
     time: Number.isFinite(Number(call.time)) && Number(call.time) > 0 ? Number(call.time) : 0,
   };
@@ -473,6 +524,29 @@ function eventRoot(event, parsed, workspaceRoot) {
   return event.cwd && event.cwd !== parsed.session?.cwd ? event.cwd : workspaceRoot;
 }
 
+function relativeWithinRoot(workspaceRoot, absPath) {
+  if (!workspaceRoot || !absPath) return absPath;
+  const rel = path.relative(workspaceRoot, absPath);
+  if (!rel || rel === ".." || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) return absPath;
+  return posixPath(rel);
+}
+
+function failedToolCalls(parsed) {
+  const failed = new Set();
+  for (const result of parsed.toolResults || []) {
+    if (result.isError && result.toolCallId) failed.add(result.callSeq ?? result.toolCallId);
+  }
+  return failed;
+}
+
+function localWriteTarget(call, root, failed) {
+  if ((call.name !== "write" && call.name !== "edit") || Object.hasOwn(call, "hostId") ||
+      failed?.has(call.seq) || failed?.has(call.callId)) return null;
+  const args = parseToolArgs(call);
+  if (explicitHost(call, args)) return null;
+  return resolveArtifactPath(args.path || args.file_path || args.filePath || args.file, root);
+}
+
 /**
  * Artifacts = deliverable files + write/edit tool targets (deduped).
  * Relative to the workspace when possible; deterministic, zero tokens.
@@ -484,8 +558,9 @@ export function extractArtifacts(parsed, { workspacePath = null, max = LOCAL_ART
       ? path.resolve(parsed.session.cwd)
       : null;
   const candidates = [];
-  const failedCalls = new Set((parsed.toolResults || []).filter((item) => item.isError && item.toolCallId).map((item) => item.toolCallId));
+  const failedCalls = failedToolCalls(parsed);
   for (const item of parsed.deliverables || []) {
+    if (Object.hasOwn(item, "hostId")) continue;
     for (const file of item.files || []) {
       const absPath = resolveArtifactPath(file.path, eventRoot(item, parsed, workspaceRoot));
       if (!absPath) continue;
@@ -493,13 +568,7 @@ export function extractArtifacts(parsed, { workspacePath = null, max = LOCAL_ART
     }
   }
   for (const call of parsed.toolCalls || []) {
-    if (call.name !== "write" && call.name !== "edit") continue;
-    if (failedCalls.has(call.callId)) continue;
-    const args = parseToolArgs(call);
-    const absPath = resolveArtifactPath(
-      args.path || args.file_path || args.filePath || args.file,
-      eventRoot(call, parsed, workspaceRoot),
-    );
+    const absPath = localWriteTarget(call, eventRoot(call, parsed, workspaceRoot), failedCalls);
     if (!absPath) continue;
     candidates.push({ absPath, seq: call.seq, time: call.time, description: "", priority: 1 });
   }
@@ -518,13 +587,6 @@ export function extractArtifacts(parsed, { workspacePath = null, max = LOCAL_ART
     seen.add(candidate.absPath);
     chosen.push(candidate);
   }
-function relativeWithinRoot(workspaceRoot, absPath) {
-  if (!workspaceRoot || !absPath) return absPath;
-  const rel = path.relative(workspaceRoot, absPath);
-  if (!rel || rel === ".." || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) return absPath;
-  return posixPath(rel);
-}
-
   return chosen.map((candidate) => ({
     id: `a_${shortHash(`${parsed.id}:${candidate.absPath}`)}`,
     name: path.basename(candidate.absPath),
@@ -559,19 +621,18 @@ function gitWorktreeRoot(cwd) {
 function recentWritesOf(parsed, now) {
   if (!parsed.hasOpenTurn) return [];
   const turnStart = parsed.turnStarts.at(-1)?.seq;
-  if (!turnStart) return [];
+  if (!Number.isSafeInteger(turnStart) || turnStart < 0) return [];
   const cutoff = now - RECENT_WRITE_MS;
-  const results = new Map(parsed.toolResults.filter((item) => item.seq > turnStart && item.toolCallId).map((item) => [item.toolCallId, item]));
+  const results = new Map(parsed.toolResults.filter(item => item.callSeq > turnStart).map(item => [item.callSeq, item]));
   const roots = new Map();
   const writes = new Map();
   for (let index = parsed.toolCalls.length - 1; index >= 0 && writes.size < 12; index--) {
     const call = parsed.toolCalls[index];
     if (call.seq <= turnStart) break;
-    if (!call.cwd || !["write", "edit"].includes(call.name)) continue;
-    const result = results.get(call.callId);
+    if (!call.cwd) continue;
+    const result = results.get(call.seq);
     if (!result || result.isError || result.seq <= call.seq || result.time < cutoff || result.time > now) continue;
-    const args = parseToolArgs(call);
-    const target = resolveArtifactPath(args.path || args.file_path || args.filePath || args.file, call.cwd);
+    const target = localWriteTarget(call, call.cwd);
     if (!target) continue;
     try {
       if (!roots.has(call.cwd)) roots.set(call.cwd, gitWorktreeRoot(call.cwd));
@@ -609,7 +670,7 @@ export function completeTodoSeq(parsed, { forceAll = false, pendingUserSeq = 0 }
   const last = parsed.todoSnapshots?.at(-1);
   if (!last || !Number.isSafeInteger(last.seq) || last.seq < 1 ||
       last.incomplete || last.todos.length > LOCAL_SUBTASK_LIMIT) return null;
-  if (!forceAll && last.seq <= Math.max(parsed.turnStarts?.at(-1)?.seq || 0, pendingUserSeq)) return null;
+  if (!forceAll && last.seq <= Math.max(parsed.turnStarts?.at(-1)?.seq || 0, pendingUserSeq, latestOwnerIntentSeq(parsed))) return null;
   return last.seq;
 }
 
@@ -622,6 +683,7 @@ export function extractSubtasks(parsed, { max = LOCAL_SUBTASK_LIMIT, forceAll = 
   const last = parsed.todoSnapshots?.[parsed.todoSnapshots.length - 1];
   if (!last) return [];
   const lastTurnStartSeq = parsed.turnStarts?.[parsed.turnStarts.length - 1]?.seq ?? 0;
+  if (!forceAll && last.seq < latestOwnerIntentSeq(parsed)) return [];
   const fresh = last.seq > lastTurnStartSeq;
   const allDone = last.todos.every((todo) => todo.status === "completed");
   if (!forceAll && !fresh && !allDone) return [];
@@ -663,19 +725,12 @@ export function toolBrief(parsed, { baselineSeq = 0, workspacePath = null } = {}
       : null;
   const files = [];
   const seen = new Set();
+  const failedCalls = failedToolCalls(parsed);
   for (const call of parsed.toolCalls || []) {
     if (call.seq <= baselineSeq) continue;
-    if (call.name !== "write" && call.name !== "edit") continue;
-    const args = parseToolArgs(call);
-    const absPath = resolveArtifactPath(
-      args.path || args.file_path || args.filePath || args.file,
-      eventRoot(call, parsed, workspaceRoot),
-    );
+    const absPath = localWriteTarget(call, eventRoot(call, parsed, workspaceRoot), failedCalls);
     if (!absPath) continue;
-    const relative = workspaceRoot ? (() => {
-      const rel = path.relative(workspaceRoot, absPath);
-      return rel && rel !== ".." && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel) ? posixPath(rel) : absPath;
-    })() : absPath;
+    const relative = relativeWithinRoot(workspaceRoot, absPath);
     if (seen.has(relative)) continue;
     seen.add(relative);
     files.push(clip(relative, 80));
@@ -696,13 +751,19 @@ function digestOwnerText(message) {
   return text && !/^<system-reminder[\s>]/i.test(text) && !CASUAL_MESSAGES.test(text);
 }
 
+// DSH can append another owner message between steps of the same turn.
+// A later turn/end does not make an earlier checklist cover that request.
+export function latestOwnerIntentSeq(parsed) {
+  return parsed.users?.findLast(m => m.images || digestOwnerText(m))?.seq ?? 0;
+}
+
 // DSH 0.2.2-rc.5 logs bash content and isError, not the executor's exitCode;
 // a nonzero exit can have isError:false. Only project a canonical Node TAP
 // footer on a correlated foreground call. This is a runner report, NOT proof
 // of task completion. Never copy the command, its arguments, cwd or output.
 function nodeTestReport(call, data, event, text) {
   const message = data.message;
-  if (call?.name !== "bash" || !call.callId || call.seq >= event.seq ||
+  if (call?.name !== "bash" || !call.callId || call.seq >= event.seq || Object.hasOwn(call, "hostId") ||
       !call.nativeCall || message?.role !== "tool" || message.source?.kind !== "tool" ||
       message.source.callId !== call.callId || message.toolCallId !== call.callId ||
       (data.toolCallId !== undefined && data.toolCallId !== call.callId) ||
@@ -715,7 +776,7 @@ function nodeTestReport(call, data, event, text) {
   // The limited grammar permits a simple relative test path, not a shell
   // pipeline, custom script, changed directory, env override or a job handle.
   const command = args.command;
-  if (typeof command !== "string" || command.length > 300 || /[\r\n]/.test(command) ||
+  if (explicitHost(call, args) || typeof command !== "string" || command.length > 300 || /[\r\n]/.test(command) ||
       !/^node --test(?: --test-reporter(?:=| )tap)?(?: (?:[\w-]+\/)*[\w.-]+\.test\.[cm]?js)*$/.test(command) ||
       (args.run_in_background !== undefined && args.run_in_background !== false) ||
       (args.workdir !== undefined && args.workdir !== call.cwd)) return null;
@@ -737,7 +798,8 @@ function latestNodeReport(parsed, floor) {
   const results = parsed.toolResults || [];
   const receipt = results.at(-1);
   if (!receipt?.nodeReport || receipt.toolCallId !== call.callId || receipt.seq <= call.seq ||
-      receipt.callSeq !== call.seq || results.some((row) => row !== receipt && row.toolCallId === call.callId)) return null;
+      receipt.callSeq !== call.seq || results.some((row) => row !== receipt && row.toolCallId === call.callId &&
+        (row.callSeq == null || row.callSeq === call.seq))) return null;
   if (parsed.lastTurnEnd?.seq > receipt.seq && parsed.lastTurnEnd.kind !== "completed") return null;
   if ((parsed.errors?.at(-1)?.seq || 0) > receipt.seq) return null;
   return receipt;
@@ -818,7 +880,7 @@ export function buildDigest(
   const brief = toolBrief(parsed, { baselineSeq, workspacePath: parsed.session?.cwd });
   const deliverableNames = [];
   for (const item of parsed.deliverables || []) {
-    if (item.seq <= baselineSeq) continue;
+    if (item.seq <= baselineSeq || Object.hasOwn(item, "hostId")) continue;
     for (const file of item.files || []) {
       const name = basenameOf(file?.path);
       if (name && !deliverableNames.includes(name)) deliverableNames.push(clip(name, 48));
@@ -846,14 +908,15 @@ export function buildDigest(
 
 export function createSessionSource({ dshHome, parsedCacheLimit = PARSED_CACHE_LIMIT } = {}) {
   if (!dshHome) throw new Error("createSessionSource requires dshHome");
+  if (!Number.isSafeInteger(parsedCacheLimit) || parsedCacheLimit < 0) throw new RangeError("invalid-session-cache-limit");
   const home = dshHome;
   const sessionsRoot = path.join(home, "sessions");
   // DSH imports a legacy log into SQLite without removing the original.
   // Its per-ID routing marker invalidates that copy, including cached reads.
   const segmentsRoot = path.join(sessionsRoot, ".segments");
-  const segmentRoute = id => crypto.createHash("sha256").update(id).digest("hex") + ".json";
+  const database = path.join(segmentsRoot, "sessions.sqlite");
   /**
-   * file path -> { sigKey, actualSig, parsed }. Map iteration order is the LRU
+   * file path -> { metaKey, parsed }. Map iteration order is the LRU
    * order: reading an entry re-inserts it at the end, writing evicts the front.
    * Entries are only stored for successfully parsed logs.
    */
@@ -870,7 +933,7 @@ export function createSessionSource({ dshHome, parsedCacheLimit = PARSED_CACHE_L
         diagnostics.push({ kind: "workspace-registry", message: "workspace.json is invalid or too large" });
         return { workspaces: [], sessionWorkspace: new Map(), diagnostics };
       }
-      const signature = `${stat.ino}:${stat.mtimeMs}:${stat.size}`;
+      const signature = sessionFileSignature(stat);
       if (workspaceRegistryCache?.signature === signature) return workspaceRegistryCache.value;
       const raw = JSON.parse(fs.readFileSync(file, "utf8"));
       if (!raw || typeof raw !== "object" || Array.isArray(raw) || !raw.tables || typeof raw.tables !== "object" ||
@@ -959,7 +1022,11 @@ export function createSessionSource({ dshHome, parsedCacheLimit = PARSED_CACHE_L
     let inaccessible = false;
     let sessionDirs = [];
     try {
-      sessionDirs = fs.readdirSync(sessionsRoot, { withFileTypes: true }).filter((entry) => entry.isDirectory());
+      const entries = fs.readdirSync(sessionsRoot, { withFileTypes: true });
+      if (entries.some(entry => entry.name === ".segments" && !entry.isDirectory())) {
+        return { workspaces: registry.workspaces, sessions: [], diagnostics, complete: false, inaccessible: true, segmented: true };
+      }
+      sessionDirs = entries.filter(entry => entry.isDirectory());
     } catch (error) {
       diagnostics.push({
         kind: "sessions-root",
@@ -970,6 +1037,7 @@ export function createSessionSource({ dshHome, parsedCacheLimit = PARSED_CACHE_L
     }
 
     const routed = new Set();
+    const projcache = new Map();
     let segmented = false;
     if (sessionDirs.some(entry => entry.name === ".segments")) {
       try {
@@ -977,13 +1045,22 @@ export function createSessionSource({ dshHome, parsedCacheLimit = PARSED_CACHE_L
           if (/^[0-9a-f]{64}\.json$/.test(name)) routed.add(name);
           if (name === "sessions.sqlite") segmented = true;
         }
-        segmented ||= routed.size > 0;
+        if (segmented) {
+          const catalog = sqliteCatalog(database, routed);
+          segmented = catalog.partial;
+          for (const marker of catalog.claims) routed.add(marker);
+          for (const { id, header, sig, sigKey } of catalog.rows) {
+            const cache = readProjcache(id);
+            projcache.set(id, cache);
+            discovered.set(id, { id, file: database, dir: segmentsRoot, sig, sigKey, header, projcache: cache });
+          }
+        } else segmented = routed.size > 0;
       } catch (error) {
-        if (error?.code !== "ENOENT") return { workspaces: registry.workspaces, sessions: [],
-          diagnostics, complete: false, inaccessible: true };
+        // Without the catalog even an unmarked JSONL copy may have migrated.
+        return { workspaces: registry.workspaces, sessions: [],
+          diagnostics, complete: false, inaccessible: true, segmented: true };
       }
     }
-    const projcache = new Map();
     for (const dirEntry of sessionDirs) {
       if (dirEntry.name === ".segments") continue;
       const dir = path.join(sessionsRoot, dirEntry.name);
@@ -995,29 +1072,45 @@ export function createSessionSource({ dshHome, parsedCacheLimit = PARSED_CACHE_L
         continue;
       }
       for (const entry of names) {
-        if (routed.size && routed.has(segmentRoute(entry.name))) continue;
+        // DSH encodes unsafe UTF-16 units as ~XXXX. Keep the actual path,
+        // but use the logical ID for routing, identity and workspace lookup.
+        const id = entry.name.replace(/~([0-9A-F]{4})/g, (_, hex) => String.fromCharCode(parseInt(hex, 16)));
+        if (routed.size && routed.has(segmentRoute(id))) continue;
         const sessionDir = path.join(dir, entry.name);
-        const file = path.join(sessionDir, SESSION_FILE_NAME);
+        let file = path.join(sessionDir, SESSION_FILE_NAME);
         let stat;
         try {
-          stat = fs.lstatSync(file);
+          stat = fs.lstatSync(file, { throwIfNoEntry: false });
+          if (!stat) {
+            file = path.join(sessionDir, PLAIN_SESSION_FILE_NAME);
+            stat = fs.lstatSync(file, { throwIfNoEntry: false });
+          } else if (hasAlternateLog(file)) {
+            if (id === verifyUniqueId) duplicateId = true;
+            inaccessible = true;
+            continue;
+          }
         } catch (error) {
           if (error?.code !== "ENOENT") inaccessible = true;
           continue; // dir without a log (e.g. lock-only) — not a session
         }
-        if (!stat.isFile()) continue;
-        const previous = discovered.get(entry.name);
-        if (previous && entry.name === verifyUniqueId) duplicateId = true;
+        if (!stat?.isFile()) continue;
+        if (/[/\\\p{Cc}]/u.test(id) || id === "." || id === ".." || Object.hasOwn(Object.prototype, id)) {
+          inaccessible = true;
+          continue;
+        }
+        const previous = discovered.get(id);
+        if (previous && id === verifyUniqueId) duplicateId = true;
         if (previous && (previous.sig.mtimeMs > stat.mtimeMs ||
             (previous.sig.mtimeMs === stat.mtimeMs && previous.file <= file))) continue;
-        const cache = projcache.has(entry.name) ? projcache.get(entry.name) : readProjcache(entry.name);
-        projcache.set(entry.name, cache);
-        discovered.set(entry.name, {
-          id: entry.name,
+        const cache = projcache.has(id) ? projcache.get(id) : readProjcache(id);
+        projcache.set(id, cache);
+        discovered.set(id, {
+          id,
           file,
           dir: sessionDir,
           escapedWorkspace: dirEntry.name,
           sig: { size: stat.size, mtimeMs: stat.mtimeMs },
+          sigKey: sessionFileSignature(stat),
           projcache: cache,
         });
       }
@@ -1086,22 +1179,22 @@ export function createSessionSource({ dshHome, parsedCacheLimit = PARSED_CACHE_L
     /** @type {SessionMeta[]} */
     const sessions = [...discovered.values()].map((item) => {
       const cache = item.projcache;
-      const createdAt = cache?.createdAt || 0;
-      const cwd = cache?.cwd || null;
+      const createdAt = item.header?.createdAt ?? cache?.createdAt ?? 0;
+      const cwd = item.header?.cwd || cache?.cwd || null;
       const { parentSession, depth, workspace } = lineageFor(item.id, cwd);
       return {
         id: item.id,
         file: item.file,
         dir: item.dir,
         sig: item.sig,
-        sigKey: `${item.sig.size}:${item.sig.mtimeMs}`,
+        sigKey: item.sigKey,
         title: cache?.title || null,
         createdAt,
         cwd,
         parentSession,
         delegationDepth: depth,
         origin: depth > 0 ? "subagent" : "main",
-        lastActivityAt: cache?.lastMessageTime || 0,
+        lastActivityAt: Math.max(cache?.lastMessageTime || 0, item.header ? item.sig.mtimeMs : 0),
         lastPromptAt: cache?.lastPromptAt || 0,
         eventCount: 0,
         turnCount: cache?.turns || 0,
@@ -1139,14 +1232,24 @@ export function createSessionSource({ dshHome, parsedCacheLimit = PARSED_CACHE_L
       ...(verifyUniqueId ? { duplicateId } : {}) };
   }
 
-  /** Current `${size}:${mtimeMs}` signature of a session file ("" when unreadable). */
-  function fileSigKey(file) {
+  /** Current signature of a session file ("" when unreadable). */
+  function fileSigKey(file, id) {
     try {
-      const stat = fs.statSync(file);
-      return `${stat.size}:${stat.mtimeMs}`;
+      if (file === database) return sqliteSignature(file, id);
+      if (id && isMigrated(id)) return "";
+      const stat = fs.lstatSync(file);
+      if (!stat.isFile() || hasAlternateLog(file)) return "";
+      return sessionFileSignature(stat);
     } catch {
       return "";
     }
+  }
+
+  function isMigrated(id) {
+    const root = fs.lstatSync(segmentsRoot, { throwIfNoEntry: false });
+    if (!root) return false;
+    if (!root.isDirectory() || fs.lstatSync(path.join(segmentsRoot, segmentRoute(id)), { throwIfNoEntry: false })) return true;
+    return Boolean(fs.lstatSync(database, { throwIfNoEntry: false }) && sqliteHasSession(database, id));
   }
 
   /**
@@ -1173,9 +1276,9 @@ export function createSessionSource({ dshHome, parsedCacheLimit = PARSED_CACHE_L
     ]);
   }
 
-  function rememberParsed(file, sigKey, actualSig, metaKey, parsed) {
+  function rememberParsed(file, metaKey, parsed) {
     parsedCache.delete(file);
-    parsedCache.set(file, { sigKey, actualSig, metaKey, parsed });
+    parsedCache.set(file, { metaKey, parsed });
     while (parsedCache.size > parsedCacheLimit) {
       // Map preserves insertion order: evict the least recently used entry.
       parsedCache.delete(parsedCache.keys().next().value);
@@ -1183,7 +1286,7 @@ export function createSessionSource({ dshHome, parsedCacheLimit = PARSED_CACHE_L
   }
 
   function sessionLiveness({ dir, file, hasOpenTurn, lastActivityAt }, now = Date.now()) {
-    const sessionDir = dir || (file ? path.dirname(file) : null);
+    const sessionDir = file === database ? null : dir || (file ? path.dirname(file) : null);
     if (sessionDir) {
       try {
         if (now - fs.statSync(path.join(sessionDir, "session.lock")).mtimeMs < 5 * 60_000) return true;
@@ -1198,40 +1301,35 @@ export function createSessionSource({ dshHome, parsedCacheLimit = PARSED_CACHE_L
    * Read + decompress + parse one session file (synchronous, ~10-300ms).
    *
    * A caller may hold a stale `meta` (e.g. `sessionsById` from before the last
-   * file write), so a cache hit requires BOTH the caller's `sigKey` and the
-   * file's current stat to match the cached entry; otherwise the file is parsed
-   * again. Failures are never cached, so a corrupt log can be retried after it
-   * is rewritten.
+   * file write), so use the current file identity and the metadata baked into
+   * the parse to validate a cache hit. Failed parses are never cached.
    */
   function loadParsed(meta, { complete = false } = {}) {
     const file = typeof meta?.file === "string" ? meta.file : "";
-    if (typeof meta?.id === "string" && fs.existsSync(path.join(segmentsRoot, segmentRoute(meta.id)))) {
+    if (file === database) {
+      const snapshot = readSqliteSession(file, meta.id, MAX_COMPRESSED_SESSION_BYTES, MAX_DECODED_SESSION_BYTES);
+      return parseEvents({ ...meta, sig: snapshot.sig, sigKey: snapshot.sigKey }, snapshot.events);
+    }
+    if (typeof meta?.id === "string" && isMigrated(meta.id)) {
       throw new Error("session-migrated");
     }
-    const sigKey = typeof meta?.sigKey === "string" ? meta.sigKey : "";
-    let actualSig = "";
-    let metaKey = "";
-    if (file) {
-      actualSig = fileSigKey(file);
-      metaKey = metaFingerprint(meta);
+    const diagnostics = [];
+    const metaKey = metaFingerprint(meta);
+    let bytes, text, stat, readSig;
+    try {
+      stat = fs.lstatSync(file);
+      if (!stat.isFile() || hasAlternateLog(file)) throw new Error("invalid-session-file");
+      if (stat.size > MAX_COMPRESSED_SESSION_BYTES) throw new Error("session-log-too-large");
+      readSig = sessionFileSignature(stat);
       const cached = parsedCache.get(file);
-      if (!complete && cached && actualSig && cached.actualSig === actualSig && cached.metaKey === metaKey) {
+      if (!complete && cached && cached.parsed.sigKey === readSig && cached.metaKey === metaKey) {
         // LRU touch: re-insert so the hottest session survives eviction.
         parsedCache.delete(file);
         parsedCache.set(file, cached);
         const isLive = sessionLiveness(cached.parsed);
         return isLive === cached.parsed.isLive ? cached.parsed : { ...cached.parsed, isLive };
       }
-    }
-    const diagnostics = [];
-    let bytes, text;
-    let readSig = actualSig;
-    try {
-      const stat = fs.lstatSync(meta.file);
-      if (!stat.isFile() || stat.isSymbolicLink()) throw new Error("invalid-session-file");
-      if (stat.size > MAX_COMPRESSED_SESSION_BYTES) throw new Error("session-log-too-large");
-      readSig = `${stat.size}:${stat.mtimeMs}`;
-      bytes = fs.readFileSync(meta.file);
+      bytes = fs.readFileSync(file);
     } catch (error) {
       if (["invalid-session-file", "session-log-too-large"].includes(error?.message)) throw error;
       // A temporary inability to open or stat the file says nothing about
@@ -1239,7 +1337,7 @@ export function createSessionSource({ dshHome, parsedCacheLimit = PARSED_CACHE_L
       throw Object.assign(new Error(`decompress-failed: ${String(error?.message || error)}`), { retryableRead: true });
     }
     try {
-      text = decompressSessionBuffer(bytes, { complete });
+      text = path.basename(file) === PLAIN_SESSION_FILE_NAME ? readPlainLog(bytes, complete) : decompressSessionBuffer(bytes, { complete });
     } catch (error) {
       const code = String(error?.message || error);
       if (["invalid-session-file", "session-log-too-large", "zstd-decompress-failed"].includes(code)) throw error;
@@ -1248,9 +1346,9 @@ export function createSessionSource({ dshHome, parsedCacheLimit = PARSED_CACHE_L
     const { events, badLines } = parseJsonlEvents(text);
     if (badLines > 0) diagnostics.push({ kind: "jsonl", badLines });
     if (events.length === 0) throw new Error("empty-session-log");
-    const effectiveMeta = readSig && readSig !== sigKey ? { ...meta, sigKey: readSig } : meta;
-    const parsed = parseEvents(effectiveMeta, events, diagnostics);
-    if (file && readSig) rememberParsed(file, readSig, readSig, metaKey || metaFingerprint(meta), parsed);
+    const sig = { size: stat.size, mtimeMs: stat.mtimeMs };
+    const parsed = parseEvents({ ...meta, sigKey: readSig, sig }, events, diagnostics);
+    if (parsedCacheLimit) rememberParsed(file, metaKey, parsed);
     return parsed;
   }
 
@@ -1271,7 +1369,15 @@ export function createSessionSource({ dshHome, parsedCacheLimit = PARSED_CACHE_L
     const { parentSession, delegationDepth, fork, start } = sessionLineage(sessionInfo, meta, events);
     const users = [];
     const assistants = [];
-    const toolCallsById = new Map();
+    const toolCalls = [];
+    // DSH requires a unique ID only while a call is outstanding. The
+    // authoritative tool/call replaces the same step's assistant fallback.
+    const pendingCalls = new Map();
+    function recordCall(call) {
+      const index = pendingCalls.get(call.callId) ?? toolCalls.length;
+      toolCalls[index] = call;
+      if (call.callId) pendingCalls.set(call.callId, index);
+    }
     const toolResults = [];
     const todoSnapshots = [];
     const turnEnds = [];
@@ -1295,13 +1401,29 @@ export function createSessionSource({ dshHome, parsedCacheLimit = PARSED_CACHE_L
     let turnsSeen = 0;
     let lastSeedSeq = 0, lastWakeEnvelopeSeq = 0;
     let goal = fork ? null : { text: meta.goalText, status: meta.goalStatus };
-    let goalFromLog = fork, goalSeq = 0;
+    let goalFromLog = fork;
     const initialCwd = typeof sessionInfo.cwd === "string" ? sessionInfo.cwd : meta.cwd;
-    let workingDirectory = typeof initialCwd === "string" && path.isAbsolute(initialCwd) ? initialCwd : null;
+    let root = { cwd: typeof initialCwd === "string" && path.isAbsolute(initialCwd) ? initialCwd : null };
+    let hasHostRoot = false;
 
-    for (let index = start; index < events.length; index++) {
+    for (let index = 0; index < events.length; index++) {
       const event = events[index];
       const data = event.data || {};
+      // DSH carries the selected host and directory through a fork. Only the
+      // selection, never a parent's work or tool output, belongs to the child.
+      if (event.type === "workspace-root/change") {
+        root = workspaceRootContext(data);
+        hasHostRoot = true;
+      } else if (!hasHostRoot && event.type === "working-directory/change" &&
+                 typeof data.cwd === "string" && path.isAbsolute(data.cwd)) {
+        root = { cwd: data.cwd };
+      }
+      if (index < start) continue;
+      // buildForkSeed closes the inherited open turn *after* its cut. These
+      // synthetic error results are not failed calls made by this branch.
+      if (sessionInfo.isSeeded === true && event.type === "tool/result" && typeof data.message?.source?.callId === "string" &&
+          data.message?.id === `forked-tool-result-${data.message?.source?.callId}-${event.seq}`) continue;
+      if (fork && event.type === "turn/end" && data.reason?.kind === "forked") continue;
       if (event.time > lastActivityAt) lastActivityAt = event.time;
       lastEvent = event;
       const day = isoDay(event.time);
@@ -1310,14 +1432,10 @@ export function createSessionSource({ dshHome, parsedCacheLimit = PARSED_CACHE_L
       switch (event.type) {
         case "goal/change":
           goalFromLog = true;
-          goal = changedGoal(data);
-          goalSeq = event.seq;
+          goal = changedGoal(data, goal, event.seq);
           break;
         case "session/end-seed":
           lastSeedSeq = event.seq;
-          break;
-        case "working-directory/change":
-          if (typeof data.cwd === "string" && path.isAbsolute(data.cwd)) workingDirectory = data.cwd;
           break;
         case "user/message": {
           const images = countImages(data.content);
@@ -1358,15 +1476,15 @@ export function createSessionSource({ dshHome, parsedCacheLimit = PARSED_CACHE_L
           }
           if (!Array.isArray(data.message?.content)) break;
           for (const content of data.message.content) {
-            if (content?.type === "tool-call" && content.name && content.id && !toolCallsById.has(content.id)) {
+            if (content?.type === "tool-call" && content.name && content.id && !pendingCalls.has(content.id)) {
               // The authoritative call event is `tool/call`; keep this as fallback
               // for older logs where that event was not written.
-              toolCallsById.set(content.id, {
+              recordCall({
                 seq: event.seq,
                 time: event.time,
                 name: String(content.name),
                 callId: content.id,
-                cwd: workingDirectory,
+                ...root,
                 args: typeof content.arguments === "string" ? content.arguments : JSON.stringify(content.arguments ?? ""),
               });
             }
@@ -1375,23 +1493,27 @@ export function createSessionSource({ dshHome, parsedCacheLimit = PARSED_CACHE_L
         }
         case "tool/call": {
           if (data.name) {
-            toolCallsById.set(data.callId || `seq:${event.seq}`, {
+            recordCall({
               seq: event.seq,
               time: event.time,
               name: String(data.name),
               callId: data.callId || null,
               ...(data.name === "bash" ? { nativeCall: true, nativeTurn: data.turn } : {}),
-              cwd: workingDirectory,
+              ...root,
               args: typeof data.arguments === "string" ? data.arguments : JSON.stringify(data.arguments ?? ""),
             });
           }
           break;
         }
         case "tool/result": {
+          // Tool-result pruning replaces old model context. It neither
+          // settles a fresh call nor reports another execution error.
+          if (event.surfaceOp?.op === "replace") break;
           const isError = data.message?.isError === true || Boolean(data.error);
           const text = textOfContent(data.message?.content);
-          const toolCallId = data.toolCallId || data.message?.source?.callId || null;
-          const call = toolCallsById.get(toolCallId);
+          const toolCallId = data.toolCallId || data.message?.source?.callId || data.message?.toolCallId || null;
+          const call = toolCalls[pendingCalls.get(toolCallId)];
+          pendingCalls.delete(toolCallId);
           const report = nodeTestReport(call, data, event, text);
           toolResults.push({
             seq: event.seq,
@@ -1399,7 +1521,8 @@ export function createSessionSource({ dshHome, parsedCacheLimit = PARSED_CACHE_L
             isError,
             text,
             toolCallId,
-            ...(report ? { callSeq: call.seq, nodeReport: report } : {}),
+            ...(call ? { callSeq: call.seq } : {}),
+            ...(report ? { nodeReport: report } : {}),
           });
           if (isError) errors.push({ seq: event.seq, time: event.time, source: "tool", text });
           break;
@@ -1413,10 +1536,11 @@ export function createSessionSource({ dshHome, parsedCacheLimit = PARSED_CACHE_L
             todoSnapshots.push({
               seq: event.seq,
               time: event.time,
-              ...(data.todos.some(todo => typeof todo?.content !== "string" || !todo.content.trim()) ? { incomplete: true } : {}),
+              ...(data.todos.some(todo => typeof todo?.content !== "string" || !todo.content.trim() ||
+                !["pending", "in_progress", "completed"].includes(todo.status)) ? { incomplete: true } : {}),
               todos: data.todos
                 .filter((todo) => typeof todo?.content === "string" && todo.content.trim())
-                .map((todo) => ({ content: todo.content, status: String(todo.status || "pending") })),
+                .map((todo) => ({ content: todo.content, status: ["in_progress", "completed"].includes(todo.status) ? todo.status : "pending" })),
             });
           }
           break;
@@ -1429,15 +1553,17 @@ export function createSessionSource({ dshHome, parsedCacheLimit = PARSED_CACHE_L
         case "turn/end": {
           const reason = data.reason || {};
           const kind = typeof reason.kind === "string" && /^[a-z][a-z0-9-]{0,47}$/.test(reason.kind) ? reason.kind : "unknown";
+          const detail = typeof reason.error?.message === "string" ? reason.error.message :
+            typeof reason.error === "string" ? reason.error : null;
           turnEnds.push({
             seq: event.seq,
             time: event.time,
             turn: Number(data.turn) || 0,
             kind,
-            error: reason.error ? String(reason.error.message || reason.error) : null,
+            error: detail,
           });
           if (kind !== "completed") {
-            errors.push({ seq: event.seq, time: event.time, source: "turn", text: reason.error?.message || `turn ${kind}` });
+            errors.push({ seq: event.seq, time: event.time, source: "turn", text: detail || `turn ${kind}` });
           }
           break;
         }
@@ -1456,7 +1582,7 @@ export function createSessionSource({ dshHome, parsedCacheLimit = PARSED_CACHE_L
           const files = Array.isArray(data.files) ? data.files : [];
           if (files.length) {
             deliverables.push({
-              cwd: workingDirectory,
+              ...root,
               seq: event.seq,
               time: event.time,
               files: files
@@ -1480,7 +1606,7 @@ export function createSessionSource({ dshHome, parsedCacheLimit = PARSED_CACHE_L
       }
     }
 
-    const toolCalls = [...toolCallsById.values()].sort((a, b) => a.seq - b.seq);
+    toolCalls.sort((a, b) => a.seq - b.seq);
     // seq → wall-clock time, used to enrich LLM evidence citations (which only
     // know seq numbers) when mapping into the task model.
     const timeBySeq = new Map();
@@ -1514,9 +1640,9 @@ export function createSessionSource({ dshHome, parsedCacheLimit = PARSED_CACHE_L
       readableTitle(fork ? "" : meta.title, users.find(digestOwnerText)?.text) ||
       t("会话 {0}", [meta.id.slice(-6)]);
     // A completed objective cannot prove completion of later owner work.
-    if (goal?.status === "done" && goalSeq && users.some(row => row.seq > goalSeq && (row.images || digestOwnerText(row)))) goal = null;
+    if (goal?.status === "done" && goal.completedSeq != null && latestOwnerIntentSeq({ users }) > goal.completedSeq) goal = null;
     const lastTurnEnd = turnEnds[turnEnds.length - 1] || null;
-    const hasOpenTurn = (turnStarts.at(-1)?.seq || 0) > Math.max(lastTurnEnd?.seq || 0, lastSeedSeq);
+    const hasOpenTurn = (turnStarts.at(-1)?.seq ?? -1) > Math.max(lastTurnEnd?.seq ?? -1, lastSeedSeq || -1);
     const isLive = sessionLiveness({ ...meta, lastActivityAt, hasOpenTurn });
 
     return {
@@ -1618,7 +1744,7 @@ export function createSessionSource({ dshHome, parsedCacheLimit = PARSED_CACHE_L
       lastEventType: parsed.lastEvent?.type || null,
       lastEventSeq: parsed.lastEvent?.seq ?? 0,
       lastTurnEnd: parsed.lastTurnEnd,
-      lastOwnerIntentSeq: parsed.users.findLast(m => m.images || digestOwnerText(m))?.seq || 0,
+      lastOwnerIntentSeq: latestOwnerIntentSeq(parsed),
       userCount: parsed.users.length,
       hasUserMessages: parsed.users.length > 0,
       signalCount: parsed.signals.length,
@@ -1701,7 +1827,7 @@ export function createSessionSource({ dshHome, parsedCacheLimit = PARSED_CACHE_L
     });
 
     const lastTodos = parsed.todoSnapshots[parsed.todoSnapshots.length - 1];
-    if (lastTodos) {
+    if (lastTodos && !lastTodos.incomplete) {
       const summary = lastTodos.todos
         .slice(0, 12)
         .map((todo) => `${todo.status === "completed" ? "[x]" : todo.status === "in_progress" ? "[~]" : "[ ]"} ${todo.content}`)
@@ -1763,7 +1889,7 @@ export function createSessionSource({ dshHome, parsedCacheLimit = PARSED_CACHE_L
       events.push(event);
     };
     const toolNames = new Map();
-    for (const call of parsed.toolCalls) if (call.callId) toolNames.set(call.callId, call.name);
+    for (const call of parsed.toolCalls) if (call.callId) toolNames.set(call.seq, call.name);
 
     for (const message of parsed.users) {
       push({ seq: message.seq, time: message.time, kind: "user", role: "user", text: clip(message.text, 2000), toolName: null, todos: null, isError: false });
@@ -1790,7 +1916,7 @@ export function createSessionSource({ dshHome, parsedCacheLimit = PARSED_CACHE_L
         kind: result.isError ? "error" : "tool",
         role: "tool",
         text: clip(result.text, 2000),
-        toolName: result.toolCallId ? toolNames.get(result.toolCallId) || null : null,
+        toolName: toolNames.get(result.callSeq) || null,
         todos: null,
         isError: result.isError,
       });
@@ -1848,13 +1974,14 @@ export function createSessionSource({ dshHome, parsedCacheLimit = PARSED_CACHE_L
       const found = discover({ verifyUniqueId: id });
       if (!found.complete || found.duplicateId) return "unverified";
       const meta = found.sessions.find(row => row.id === id);
-      if (!meta) return "unverified";
+      // A file lock beside the shared DB cannot certify a particular writer is idle.
+      if (!meta || meta.file === database) return "unverified";
       const before = fs.lstatSync(meta.file);
       // This decision crosses into another app's state. Do not reuse a previous
       // HTTP parse: copy/restore can replace equal-size bytes with the same mtime.
       const parsed = loadParsed(meta, { complete: true });
       const header = parsed.archiveHeader;
-      if (meta.sigKey !== parsed.sigKey || fileSigKey(meta.file) !== parsed.sigKey ||
+      if (meta.sigKey !== parsed.sigKey || fileSigKey(meta.file, id) !== parsed.sigKey ||
           parsed.diagnostics.length || header.id !== id || header.version !== 4 ||
           typeof header.seeded !== "boolean") return "unverified";
       if (meta.parentSession || meta.delegationDepth > 0 || parsed.parentSession ||

@@ -259,7 +259,9 @@ function TaskCollection({ mode, scopeContext, pageKey = "", listGroup = "flat", 
   }, [deleteReview, confirmBatchDelete, busy, pushToast]);
   const hasIncompleteSelection = selected.some((task) => unfinishedSubtasks(task) > 0);
   const unaccepted = selected.filter((task) => !isAccepted(task));
-  const canBatchAccept = unaccepted.length > 0 && !hasIncompleteSelection && selected.every((task) => canAcceptTask(task));
+  const needsIndividualReview = unaccepted.some(task => pendingProgressReview(task));
+  const canBatchAccept = unaccepted.length > 0 && !hasIncompleteSelection &&
+    !needsIndividualReview && selected.every(task => canAcceptTask(task));
   const activeProjects = projects.filter((item) => !item.archived);
   const toggleRowCheck = (task, isChecked, shiftKey) => {
     setDeleteReview(null);
@@ -387,9 +389,12 @@ function TaskCollection({ mode, scopeContext, pageKey = "", listGroup = "flat", 
         event.preventDefault(); event.stopPropagation(); cancelDelete();
       }
     } },
-    h("button", { className: "sk-text", type: "button", disabled: busy, onClick: () => { setChecked([]); setDeleteReview(null); } }, t("取消选择 {0} 项", [active.length])),
+    h("button", { className: "sk-text", type: "button", disabled: busy, onClick: () => { setChecked([]); setDeleteReview(null); } },
+      active.length === 1 ? t("取消选择 1 项") : t("取消选择 {0} 项", [active.length])),
     canBatchAccept ? h("button", { className: "sk-btn primary", type: "button", disabled: busy, onClick: () => batch({ accept: true }) }, t("批量验收")) : null,
     hasIncompleteSelection ? h("span", { className: "sk-note-tiny" }, t("所选任务还有未完成的子任务")) : null,
+    needsIndividualReview ? h("span", { className: "sk-note-tiny", role:"status" },
+      t("有任务尚待核实，请打开详情逐项验收。")) : null,
     h("div", { className: "sk-batch-group" },
       h("span", { className: "sk-batch-label" }, t("状态")),
       h(OptionPills, {
@@ -460,17 +465,18 @@ function TaskCollection({ mode, scopeContext, pageKey = "", listGroup = "flat", 
   const row = (task, depth = 0, { allowQuickDate = false, offPageParent } = {}) => {
     const signal = signals.get(task.id);
     const pending = mode === "attention" ? task.pendingSessions || [] : [];
-    const summary = pending.length ? null : signal
-      ? [signal.label, signal.text].filter(Boolean).join(" · ")
-      : task.nextSteps?.[0] || goalInfoOf(task)?.text;
     const artifacts = artifactsOf(task), primaryArtifact = primaryArtifactOf(artifacts);
     const running = taskRunningLabel(task), status = STATUS_META[statusOf(task)].label;
     const progress = task.status === "done"
       ? (task.completionBasis === "user" ? manualCompletionInfo(task)?.label : taskProgressLabel(task))
       : taskOverviewProgress(task)?.label;
+    const summary = pending.length ? null : signal
+      ? [signal.label !== progress && signal.label, signal.text].filter(Boolean).join(" · ")
+      : task.nextSteps?.[0] || goalInfoOf(task)?.text;
     const rowMeta = [offPageParent ? t("父任务") + ": " + offPageParent.title : "",
       effectiveMode === "hierarchy" ? (scopeContext?.project && scopeContext.project === task.projectId ? "" : task.projectName)
         : taskScopeLabel(task, scopeContext), task.archived ? t("已归档") : status,
+      task.lockedFields?.includes("status") ? t("状态已固定") : "",
       progress && progress !== t("进度未知") && progress !== status ? progress : "",
       task.priority !== "P2" || task.lockedFields?.includes("priority") ? task.priority : "",
       signal?.kind === "due" ? "" : dueLabel(task), artifacts.length === 1 ? t("1 项产出") : artifacts.length ? t("{0} 项产出", [artifacts.length]) : ""];

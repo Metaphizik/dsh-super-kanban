@@ -572,15 +572,15 @@ function apply(ctx) {
       return Boolean(sidebarSurface("openResource"));
     },
     async openResource(sessionId, path) {
-      const sid = String(sessionId || "");
-      const raw = String(path || "").replace(/\\/g, "/").replace(/^(?:\.\/)+/, "");
-      if (!sid || !raw.replace(/^\/+/, "") || raw.split("/").some((segment) => segment === "..")) return false;
-      const encodedPath = raw
-        .split("/")
-        .map((segment, index) => index === 0 && /^[a-z]:$/i.test(segment) ? segment : encodeURIComponent(segment))
-        .join("/");
-      const address = "dsh-resource://file/session/" + encodeURIComponent(sid) + "/" + encodedPath;
-      return (await withSourceSession(sid, () => sidebarSurface("openResource"),
+      if (!validSessionId(sessionId) || typeof path !== "string" || path.includes("\0")) return false;
+      const raw = path.replace(/\\/g, "/").replace(/^(?:\.\/)+/, "");
+      if (!raw.replace(/^\/+/, "") || raw.split("/").includes("..")) return false;
+      // Match DSH sessionFileAddress. Reject invalid UTF-16 before navigation.
+      const encode = segment => encodeURIComponent(segment).replace(/%3A/gi, ":");
+      let address;
+      try { address = "dsh-resource://file/session/" + encode(sessionId) + "/" + raw.split("/").map(encode).join("/"); }
+      catch { return false; }
+      return (await withSourceSession(sessionId, () => sidebarSurface("openResource"),
         ({ sidebar }, deadline) => sidebarReceipt(sidebar.openResource(address), deadline))) === true;
     },
     watchNativeFiles(listener) {
@@ -660,7 +660,7 @@ function apply(ctx) {
     // Host status updates can arrive for every session in the app. A hidden
     // board keeps its last selection instead of reprojecting all its cards.
     const select = React.useCallback((snapshot) => active ? snapshot : lastVisible.current, [active]);
-    const sessionStatuses = props.useSessionStatus(select);
+    const sessionStatuses = useQuestionUpdates(props.useSessionStatus(select), active);
     React.useLayoutEffect(() => { if (active) lastVisible.current = sessionStatuses; }, [active, sessionStatuses]);
     return h(BoardPage, { ...props, sessionStatuses });
   };

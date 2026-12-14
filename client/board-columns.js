@@ -13,10 +13,15 @@ function TaskCard({ task, scopeContext, signal, onOpen, onApprove, onAccept, tas
   const subtaskDone = subtasks.filter((item) => item.done).length;
   const allSubtasksDone = subtasks.length > 0 && subtaskDone === subtasks.length;
   // Checklist counts from a previous turn are context, never evidence of current progress.
-  const previousChecklist = hasPendingSessionTurn(task);
+  const bounded = boundedTodoProgress(task);
+  const previousChecklist = bounded?.historical || (hasPendingSessionTurn(task) && !task.sessionContext?.todoCoverage &&
+    subtasks.every(item => !(item.seq >= task.sessionContext.pendingUserSeq)));
   const progress = taskOverviewProgress(task, subtasks);
   const checklistText = t(previousChecklist ? "历史子任务：{0}/{1}" : "子任务 {0}/{1}", [subtaskDone, subtasks.length]);
   const lockedCount = Array.isArray(task.lockedFields) ? task.lockedFields.length : 0;
+  const statusLocked = lockedCount > 0 && task.lockedFields.includes("status");
+  const showFlags = Boolean(task.pinned || task.archived || lockedCount);
+  const lockLabel = lockedCount ? [statusLocked && t("状态已固定"), t("已手动锁定 {0} 个字段", [lockedCount])].filter(Boolean).join(" · ") : "";
   const prioClass = priority === "P0" ? "is-p0" : priority === "P1" ? "is-p1" : "is-rest";
   const summary = signal && signal.kind !== "due"
     ? [signal.label, signal.text].filter(Boolean).join(" · ")
@@ -35,7 +40,7 @@ function TaskCard({ task, scopeContext, signal, onOpen, onApprove, onAccept, tas
   const deadline = deadlineKind(task, today);
   const dueMeta = supporting && task.dueDate ? dueLabel(task, today) : "";
   const reviewIssue = Boolean(urgent?.kind === "issue" && issues && !firstApproval && !readyToAccept);
-  const showChecklistMetric = !done && subtasks.length > 0 && !progress?.checklist && !boundedTodoProgress(task);
+  const showChecklistMetric = !done && subtasks.length > 0 && (previousChecklist || (!progress?.checklist && !bounded));
   const showMetrics = priority !== "P2" || (!done && ((!reviewIssue && issues) || artifacts.length || showChecklistMetric));
 
   const externalTools = task.externalRefs?.length || task.localFiles?.length
@@ -80,22 +85,24 @@ function TaskCard({ task, scopeContext, signal, onOpen, onApprove, onAccept, tas
       h("span", { className: cx("sk-dot", "is-" + taskStatus), title: STATUS_META[taskStatus].label }),
       h("h3", { className: "sk-card-title-v3" }, h("button", {
         type: "button", className: "sk-card-open", "aria-haspopup": "dialog",
-        "aria-label": t("{0}（{1}）", [task.title, [STATUS_META[taskStatus].label, running, signal?.label].filter(Boolean).join(" · ")]),
+        "aria-label": t("{0}（{1}）", [task.title, [STATUS_META[taskStatus].label, statusLocked && t("状态已固定"), running, signal?.label].filter(Boolean).join(" · ")]),
       }, task.title)),
-      task.pinned ? h("span", { className: "sk-archived-mark" }, t("置顶")) : null,
-      task.archived ? h("span", { className: "sk-archived-mark", title: t("已归档任务（筛选「含归档」时显示）") }, t("已归档")) : null,
-      lockedCount > 0 ? h("span", { className: "sk-card-lock", title: t("已手动锁定 {0} 个字段", [lockedCount]), "aria-label": t("已手动锁定 {0} 个字段", [lockedCount]) }, h(Icon, { name: "lock", size: 11 })) : null,
       taskActions.button(task),
     ),
-    scope || externalTools || activity || dueMeta || showMetrics ? h(
+    scope || externalTools || activity || dueMeta || showMetrics || showFlags ? h(
       "div",
-      { className: "sk-card-meta-v3" },
-      h("span", { className: "sk-card-origin" },
+      { className: cx("sk-card-meta-v3", showFlags && "has-flags") },
+      showFlags ? h("span", { className: "sk-card-flags" },
+        task.pinned ? h("span", { className: "sk-archived-mark" }, t("置顶")) : null,
+        task.archived ? h("span", { className: "sk-archived-mark", title: t("已归档任务（筛选「含归档」时显示）") }, t("已归档")) : null,
+        lockedCount > 0 ? h("span", { className: "sk-card-lock", role: "img", title: lockLabel, "aria-label": lockLabel, "data-status-locked": statusLocked || undefined },
+          h(Icon, { name: "lock", size: 11 }), statusLocked ? t("状态已固定") : null) : null) : null,
+      scope || externalTools || activity || dueMeta ? h("span", { className: "sk-card-origin" },
         scope ? h("span", { className: "sk-card-ws", title: [scope, task.workspacePath].filter(Boolean).join(" · ") }, scope) : null,
         externalTools ? h(React.Fragment, null, scope ? h("span", { className: "sk-card-ws-sep", "aria-hidden": true }, "·") : null, h("span", { className: "sk-source-label", title: externalTools }, externalTools)) : null,
         (dueMeta || activity) && (scope || externalTools) ? h("span", { className: "sk-card-ws-sep", "aria-hidden": true }, "·") : null,
         dueMeta ? h("span", { className: "sk-card-time", "data-deadline": deadline || undefined, title: task.dueDate }, dueMeta)
-          : activity ? h("span", { className: "sk-card-time" }, relTime(activity)) : null),
+          : activity ? h("span", { className: "sk-card-time" }, relTime(activity)) : null) : null,
       h(
         "span",
         { className: "sk-card-metrics" },
@@ -171,7 +178,8 @@ function TaskCard({ task, scopeContext, signal, onOpen, onApprove, onAccept, tas
             : summary
               ? h("div", { className: "sk-card-summary", title: summary }, summary)
               : null),
-    progress ? h("div", { className: "sk-card-progress-readout", role: "progressbar", "aria-label": t("事项进度"),
+    progress?.value === null ? (urgent?.label === progress.label ? null : h("span", { className: "sk-card-progress-label" }, progress.label)) :
+      progress ? h("div", { className: "sk-card-progress-readout", role: "progressbar", "aria-label": t("事项进度"),
       "aria-valuemin": 0, "aria-valuemax": 100, "aria-valuenow": progress.value, "aria-valuetext": progress.label },
       h("span", { className: "sk-card-progress-label", "aria-hidden": true }, progress.label),
       h("span", { className: "sk-card-progress-v3", "aria-hidden": true }, h("i", { style: { width: `${progress.value}%` } }))) : null,

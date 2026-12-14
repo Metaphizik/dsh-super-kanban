@@ -27,8 +27,9 @@ function localContinuePrompt(task, purpose, sessionId, issueFocus) {
   if (goal && goal.text) lines.push(t("目标：") + goal.text);
   if (task.acceptanceCriteria) lines.push("", t("## 验收条件"), task.acceptanceCriteria);
   if (task.notes) lines.push("", t("## 备注"), clip(task.notes, 500));
-  if (subtasks.length && !hasPendingSessionTurn(task)) lines.push(t("当前进度：{0}/{1} 个子任务完成（{2}%）", [done, subtasks.length, progressOf(task)]));
-  else lines.push(t("当前进度：") + taskProgressLabel(task));
+  if (subtasks.length && !hasPendingSessionTurn(task) && !boundedTodoProgress(task) && !task.lockedFields?.includes("progress")) {
+    lines.push(t("当前进度：{0}/{1} 个子任务完成（{2}%）", [done, subtasks.length, progressOf(task)]));
+  } else lines.push(t("当前进度：") + taskProgressLabel(task));
   if (facts.length) {
     lines.push(t("关键事实："));
     for (const fact of facts.slice(0, 5)) lines.push(`- ${fact.text}${fact.sessionId && fact.seq ? t("（会话 {0} #{1}）", [fact.sessionId, fact.seq]) : ""}`);
@@ -64,7 +65,7 @@ function continuationSource(snapshot, live) {
 }
 
 /** 「继续此任务」弹窗：模板提示词可编辑 → 放入会话 / 新会话 / 复制。 */
-function ContinueTaskModal({ task, unavailable = false, initialTarget, initialPurpose, initialSessionId, issueFocus, ctxProps, workspaces, pushToast, feedback, returnFocus, onClose, onDone }) {
+function ContinueTaskModal({ task, unavailable = false, initialTarget, initialPurpose, initialSessionId, issueFocus, ctxProps, workspaces, pushToast, feedback, returnFocus, onClose, onDone, expectedRoute = null, onRefreshRoute }) {
   const host = (ctxProps && ctxProps.host) || {};
   const session = sessionContextOf(task);
   const workspaceOptions = (workspaces || []).filter((item) => !item.synthetic || item.id === task.workspaceId);
@@ -258,7 +259,7 @@ function ContinueTaskModal({ task, unavailable = false, initialTarget, initialPu
     setNote("");
     showSuggestion(null);
     try {
-      const res = await command("task.polishPrompt", { id: task.id, prompt }, controller.signal);
+      const res = await command("task.polishPrompt", { id: task.id, prompt, expectedRoute }, controller.signal);
       if (controller.signal.aborted || !mountedRef.current) return;
       const data = (res && res.data) || res || {};
       const text = typeof data.prompt === "string" ? data.prompt : "";
@@ -273,6 +274,7 @@ function ContinueTaskModal({ task, unavailable = false, initialTarget, initialPu
     } catch (cause) {
       if (controller.signal.aborted || !mountedRef.current) return;
       setNote(t("润色失败，保留原文：") + cause.message);
+      if (cause.code === "route-changed") void onRefreshRoute?.();
     } finally {
       if (polishAbortRef.current === controller) polishAbortRef.current = null;
       if (mountedRef.current && !controller.signal.aborted) setBusy("");
@@ -507,6 +509,9 @@ function ContinueTaskModal({ task, unavailable = false, initialTarget, initialPu
               draftRef.current?.focus();
             } }, t("保留原稿")))) : null,
         feedback ? h("div", { className: "sk-note-tiny", role: "status" }, feedback) : null,
+        !issueFocus && !copyOnly && !suggestion && !polishTooLong && expectedRoute ? h("div",
+          { className: "sk-note-tiny", style: { overflowWrap: "anywhere" } },
+          t("点击润色会将当前草稿发送给 {0}。", [modelLabel(expectedRoute.provider, expectedRoute.model)])) : null,
         !issueFocus && polishTooLong && !copyOnly ? h("div", { className: "sk-note-tiny" }, t("超过 3000 字的草稿可直接放入会话。精简后可使用 AI 润色。")) : null,
       ),
       confirmClose ? h("div", { className: "sk-modal-body", id: titleId + "-discard" },

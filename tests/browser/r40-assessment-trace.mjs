@@ -76,7 +76,8 @@ export async function verifyAssessmentTrace(page, url, language) {
     assert.equal(await run.getAttribute("aria-disabled"),"true");
     gate.resolve(); await first; await assertText(receipt,t("本次研判完成"));
     assert.ok((await receipt.innerText()).includes(note)); assert.doesNotMatch(await receipt.innerText(),/tokens|Offline sample/);
-    assert.deepEqual(sent,[{id:card.id,expectedUpdatedAt:card.updatedAt}]);
+    assert.deepEqual(sent,[{id:card.id,expectedUpdatedAt:card.updatedAt,expectedRoute:null}],
+      "a rules-only review cannot silently switch to a newly configured model");
     await run.press("Enter"); await assertText(receipt,t("本次研判：卡片未变"));
     assert.ok((await receipt.innerText()).includes(skipped)); assert.ok((await receipt.innerText()).includes("17 tokens"));
     await run.press("Enter"); await receipt.getByText(ignore,{exact:true}).waitFor();

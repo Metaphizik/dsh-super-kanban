@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { t } from "./i18n.mjs";
 
 /**
@@ -37,6 +38,16 @@ export function llmAvailable(ctx) {
 
 export const TIMEOUT_MS = 60_000;
 export const MAX_OUTPUT_TOKENS = 4096;
+
+/** DSH accepts a bare user input, but reads source.replayState on every
+ * assistant turn. Only the text belongs here, never hidden provider state. */
+export function assistantMessage({ provider, model }, text) {
+  return {
+    id: randomUUID(), role: "assistant",
+    source: { kind: "model", provider, model },
+    content: [{ type: "text", text }],
+  };
+}
 
 /** Include cache reads and writes when DSH omits the aggregate token count. */
 const USAGE_FIELDS = ["inputTokens", "outputTokens", "cacheReadTokens", "cacheWriteTokens", "totalTokens"];
@@ -133,6 +144,7 @@ async function collectStream({ llm, provider, model, system, messages, maxTokens
   let finish = null;
   let failureStage = "prepare-failed";
   let truncatedByChars = false;
+  let sawToolCall = false;
   const usage = {};
   try {
     const call = await prepareCall({ llm, provider, model, signal: controller.signal, maxTokens });
@@ -148,7 +160,11 @@ async function collectStream({ llm, provider, model, system, messages, maxTokens
         mergeUsage(usage, chunk.usage);
         if (Object.keys(usage).length) reportUsage(normalizeUsage(usage));
       }
-      if (chunk.type === "text-delta" && typeof chunk.text === "string" && chunk.text) {
+      // Board requests declare no tools. Drain a contradictory stream for its
+      // usage and terminal failure, but never reuse its text as an answer.
+      if (chunk.type === "tool-call-delta" || (chunk.type === "block-start" && chunk.blockType === "tool-call") ||
+          (chunk.type === "block-end" && chunk.block?.type === "tool-call")) sawToolCall = true;
+      if (!sawToolCall && chunk.type === "text-delta" && typeof chunk.text === "string" && chunk.text) {
         const delta = chunk.text.slice(0, maxChars - text.length);
         text += delta;
         if (delta) onText?.(delta);
@@ -171,7 +187,7 @@ async function collectStream({ llm, provider, model, system, messages, maxTokens
   if (finish.kind === "aborted") return { ok: false, code: "aborted" };
   if (finish.kind === "error") return providerFailure(finish.failure, "provider-failed");
   if (finish.kind === "max-tokens") return { ok: false, code: "truncated", message: "output truncated by maxTokens" };
-  if (finish.kind === "tool-calls") return { ok: false, code: "tool-calls", message: "unexpected tool call" };
+  if (finish.kind === "tool-calls" || sawToolCall) return { ok: false, code: "tool-calls", message: "unexpected tool call" };
   // Partial text from a new/unknown terminal reason must never become a
   // successful verdict, a reusable chat turn or a replacement draft.
   if (finish.kind !== "stop") return { ok: false, code: "MALFORMED_RESPONSE" };

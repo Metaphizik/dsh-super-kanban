@@ -142,6 +142,65 @@ test("nested v4 goal projection updates without a log append, including explicit
   }
 });
 
+test("editing a completed v4 goal preserves its original completion, never certifying a later request", async t => {
+  const { write, scan } = branches(t);
+  const completed = [...branchWork.slice(0, 3), change("create", "active", 1), change("complete", "complete", 2)];
+  const edit = change("edit", "complete", 3);
+  edit[1].goal.objective = "Verify keyboard shortcuts";
+  write("renamed", {}, ...completed, edit, ...branchWork.slice(3));
+  write("follow-up", {}, ...completed, ["user/message", { content: "Also validate focus in the dialog" }],
+    edit, ...branchWork.slice(3));
+  write("invalid-edit", {}, ...completed, change("edit", "complete", 9), ...branchWork.slice(3));
+  const board = await scan();
+  const card = id => board.tasks.find(task => task.primarySessionId === id);
+  assert.equal(card("renamed").completionBasis, "session_goal");
+  assert.equal(card("renamed").goal.text, "Verify keyboard shortcuts");
+  for (const id of ["follow-up", "invalid-edit"]) {
+    assert.notEqual(card(id).status, "done");
+    assert.equal(card(id).completionBasis, null);
+  }
+});
+
+test("a later owner step in one turn supersedes the earlier checklist and assistant question", async t => {
+  const { write, scan, source } = branches(t);
+  const first = [...branchWork.slice(0, 3),
+    ["todo/write", { todos: [{ content: "Initial sign-off", status: "completed" }] }],
+    ["assistant/message", { message: { content: "Please confirm the target" } }],
+    ["step/end", { turn: 2, step: 1 }], ["step/start", { turn: 2, step: 2 }],
+    ["user/message", { source: { kind: "user" }, content: "Check focus behavior in the browser as well" }]];
+  const meta = write("later", {}, ...first, branchWork.at(-1));
+  const parsed = source.loadParsed(meta);
+  assert.match(source.buildDigest(parsed), /older 1\/1/);
+  assert.equal(source.extractSubtasks(parsed, { forceAll: true }).length, 1);
+  const task = (await scan()).tasks[0];
+  assert.equal(task.status, "in_progress");
+  assert.equal(task.attention, "review");
+  assert.equal(task.completionBasis, null);
+  assert.equal(task.progress, null);
+  assert.ok(!task.keyFacts.some(fact => fact.kind === "progress"));
+  write("later", {}, ...first, ["todo/write", { todos: [{ content: "Browser focus verified", status: "completed" }] }],
+    ...branchWork.slice(3));
+  assert.equal((await scan()).tasks[0].completionBasis, "session_todos");
+});
+
+test("malformed native statuses and error payloads cannot certify completion or abort analysis", async t => {
+  const { write, scan, source } = branches(t);
+  const meta = write("bad-status", {}, ...branchWork.slice(0, 3),
+    ["todo/write", { todos: [{ content: "Verify browser focus", status: ["completed"] }] }], ...branchWork.slice(3));
+  const parsed = source.loadParsed(meta);
+  assert.equal(source.latestTodos(parsed).todoIncomplete, true);
+  assert.equal(source.latestTodos(parsed).todoDone, 0);
+  assert.ok(!source.collectEvidence(parsed).some(item => item.kind === "todo"));
+  write("bad-error", {}, ...branchWork.slice(0, 3),
+    ["turn/end", { turn: 2, reason: { kind: "error", error: { message: { code: "invalid" } } } }]);
+  const board = await scan();
+  assert.equal(board.tasks.find(task => task.primarySessionId === "bad-error").status, "blocked");
+  const task = board.tasks.find(task => task.primarySessionId === "bad-status");
+  assert.equal(task.sessionContext.todoCoverage, "partial");
+  assert.equal(task.progress, null);
+  assert.notEqual(task.status, "done");
+});
+
 test("v4 rewind keeps the original history while catalog delegation overrides a zero depth", t => {
   const { write, source } = branches(t);
   const meta = write("rewind", { origin: "rewind", parentSession: "retired" }, ...branchWork);

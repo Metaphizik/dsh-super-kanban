@@ -400,7 +400,8 @@ export async function verifyBoard(page) {
   const chunks = [];
   for await (const chunk of await download.createReadStream()) chunks.push(chunk);
   const snapshot = Buffer.concat(chunks).toString("utf8");
-  const upload = (name, contents) => input.setInputFiles({ name, mimeType: "application/json", buffer: Buffer.from(contents) });
+  const upload = (name, contents) => input.setInputFiles(
+    { name, mimeType: "application/json", buffer: Buffer.from(contents) }, { timeout: 45000 });
   await upload("board-test.json", snapshot);
   const confirm = button("确认恢复");
   await confirm.waitFor();
@@ -430,13 +431,14 @@ export async function verifyBoard(page) {
   const expectBackupResponse = (op) => page.waitForResponse((response) =>
     response.request().method() === "POST" && new URL(response.url()).pathname.endsWith("/backup/" + op),
     { timeout: 45000 });
-  const previewed = expectBackupResponse("preview");
-  await upload("board-large.json", " ".repeat(16 * 1024 * 1024) + JSON.stringify(large));
-  const largePreview = await previewed;
+  // Observe both promises immediately so a failed upload is reported before
+  // context teardown rejects the outstanding response waiter.
+  const [largePreview] = await Promise.all([
+    expectBackupResponse("preview"),
+    upload("board-large.json", " ".repeat(16 * 1024 * 1024) + JSON.stringify(large)),
+  ]);
   if (!largePreview.ok()) throw new Error("Large backup preview failed: " + largePreview.status());
-  const restored = expectBackupResponse("restore");
-  await confirm.click();
-  const largeRestore = await restored;
+  const [largeRestore] = await Promise.all([expectBackupResponse("restore"), confirm.click()]);
   if (!largeRestore.ok()) throw new Error("Large backup confirmation failed: " + largeRestore.status());
   const persistedNotes = await page.evaluate(async () => {
     const board = await (await fetch("/super-kanban/api/state")).json();

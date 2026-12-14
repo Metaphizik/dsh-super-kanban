@@ -67,11 +67,14 @@ function focusTaskDisclosure(panel) {
   heading?.scrollIntoView({ block: "nearest" });
 }
 
-// A lock badge is an invitation to inspect, never a command to unlock every field.
-function FieldProtection({ task, panelRef, beforeChange, onChanged }) {
+// Both the status shortcut and the full field list operate on the same revision.
+function useFieldProtection({ task, beforeChange, onChanged, blocked }) {
   const flight = React.useRef(null);
-  const [pending, setPending] = React.useState(false), [reply, setReply] = React.useState(null);
-  React.useLayoutEffect(() => () => { flight.current = null; }, []);
+  const [pending, setPending] = React.useState(""), [reply, setReply] = React.useState(null);
+  React.useLayoutEffect(() => {
+    setPending(""); setReply(null);
+    return () => { flight.current = null; };
+  }, [task.id, task.createdAt]);
   const current = reply?.base === task.updatedAt && reply?.locks ? reply.locks : Array.isArray(task.lockedFields) ? task.lockedFields : [];
   const known = [...EDITABLE_FIELDS, "subtasks", "artifacts", "issues", "tags", "keyFacts", "milestones", "nextSteps"];
   const has = field => current.includes(field) || (field === "goal" && current.includes("goalObject"));
@@ -81,18 +84,22 @@ function FieldProtection({ task, panelRef, beforeChange, onChanged }) {
     tags:t("标签"), keyFacts:t("关键事实"), milestones:t("里程碑"), nextSteps:t("下一步"),
   })[field] || lockedFieldLabel(field);
   const toggle = async field => {
-    if (task.archived || flight.current || !beforeChange() || !fields.includes(field)) return;
+    if (task.archived || blocked || flight.current || !fields.includes(field) || !beforeChange()) return;
     const next = !has(field), owner = {};
     const unlock = field === "goal" ? ["goal", "goalObject"].filter(key => current.includes(key)) : [field];
     const revision = reply?.base === task.updatedAt && reply?.revision ? reply.revision : task.updatedAt;
-    flight.current = owner; setPending(true); setReply(previous => previous ? {...previous, text:""} : null);
+    if (typeof revision !== "string" || !revision.trim()) {
+      setReply({error:true, touched:field, text:t("未确认保护设置，请核对当前状态。")});
+      return;
+    }
+    flight.current = owner; setPending(field); setReply(previous => previous ? {...previous, text:""} : null);
     try {
       const answer = await command(next ? "task.update" : "task.unlock", {id:task.id, expectedUpdatedAt:revision,
         ...(next ? {patch:{}, lockFields:[field]} : {fields:unlock})});
       if (flight.current !== owner) return;
       const saved = answer?.data;
       const locks = Array.isArray(saved?.lockedFields) ? saved.lockedFields : null;
-      const confirmed = saved?.id === task.id && locks && typeof saved.updatedAt === "string" &&
+      const confirmed = saved?.id === task.id && locks && typeof saved.updatedAt === "string" && saved.updatedAt.trim() &&
         (next ? locks.includes(field) : unlock.every(key => !locks.includes(key)));
       setReply(confirmed ? {base:task.updatedAt, revision:saved.updatedAt, locks, touched:field,
         text:next ? t("已保护「{0}」。", [label(field)]) : t("已取消「{0}」的保护。", [label(field)])} :
@@ -103,20 +110,26 @@ function FieldProtection({ task, panelRef, beforeChange, onChanged }) {
     } finally {
       if (flight.current === owner) {
         try { await onChanged(); } catch { /* Receipt stands; the board reports readback failures. */ }
-        if (flight.current === owner) { flight.current = null; setPending(false); }
+        if (flight.current === owner) { flight.current = null; setPending(""); }
       }
     }
   };
+  return { current, has, fields, label, toggle, reply, pending, busy:Boolean(pending || blocked) };
+}
+
+// A lock badge is an invitation to inspect, never a command to unlock every field.
+function FieldProtection({ task, panelRef, protection }) {
+  const { has, fields, label, toggle, reply, pending, busy } = protection;
   const count = fields.filter(has).length;
   return h("details", {ref:panelRef, className:"sk-field-protection"},
     h("summary", null, t("字段保护"), count ? h("small", null, t("已保护 {0} 项", [count])) : null),
     h("p", {className:"sk-note-tiny"}, task.archived ? t("归档任务的保护设置只读。") :
       t("勾选后，研判会保留该字段。取消保护不会立即改卡或调用模型。")),
-    h("fieldset", {className:"sk-field-locks", "aria-busy":pending || undefined},
+    h("fieldset", {className:"sk-field-locks", "aria-busy":Boolean(pending) || undefined},
       h("legend", {className:"sk-sr-only"}, t("手动保护的字段")),
       fields.map(field => h("label", {key:field},
         h("input", {type:"checkbox", checked:has(field), disabled:Boolean(task.archived),
-          "aria-disabled":pending || undefined, onChange:() => toggle(field)}), label(field)))),
+          "aria-disabled":busy || undefined, onChange:() => toggle(field)}), label(field)))),
     h("span", {role:"status", className:"sk-field-lock-receipt", "data-tone":reply?.error ? "warn" : undefined},
       pending ? t("保存中…") : reply?.text));
 }
@@ -125,7 +138,6 @@ function TaskDrawer({ task, missingSource = false, onDraftStatus, onDiscardDraft
   const host = (ctxProps && ctxProps.host) || {};
   const goal = goalInfoOf(task);
   const session = sessionContextOf(task);
-  const locked = Array.isArray(task.lockedFields) ? task.lockedFields : [];
   const issuePanel = React.useRef(null);
   const openIssues = () => {
     const panel = issuePanel.current;
@@ -200,6 +212,13 @@ function TaskDrawer({ task, missingSource = false, onDraftStatus, onDiscardDraft
   const [analyzeReceipt, setAnalyzeReceipt] = React.useState(null);
   const analyzeFlight = React.useRef(null);
   const hasAnalysisSource = Boolean(task.primarySessionId || task.sessions?.[0]?.id);
+  const protection = useFieldProtection({ task, beforeChange: () => beforeLeave(), onChanged,
+    blocked: quickBusy || acceptBusy || analyzeBusy || saving });
+  const locked = protection.current;
+  const statusLocked = protection.has("status");
+  // A manually created task can only change status on an explicit reassessment.
+  const statusMode = !hasAnalysisSource ? t("未固定") : task.origin === "manual" ? t("重判可更新") : t("自动判断");
+  const unlockAction = !hasAnalysisSource ? t("取消固定") : task.origin === "manual" ? t("允许重判更新") : t("恢复自动判断");
   React.useLayoutEffect(() => {
     setAnalyzeBusy(false); setAnalyzeReceipt(null);
     return () => { analyzeFlight.current = null; };
@@ -552,7 +571,7 @@ function TaskDrawer({ task, missingSource = false, onDraftStatus, onDiscardDraft
   };
 
   const quickAction = async (operation, work) => {
-    if (quickPending.current) return;
+    if (quickPending.current || protection.pending) return;
     quickPending.current = true;
     setQuickBusy(operation);
     try {
@@ -586,7 +605,7 @@ function TaskDrawer({ task, missingSource = false, onDraftStatus, onDiscardDraft
   };
 
   const acceptTask = async (event) => {
-    if (acceptBusy || !canAccept || accepted || remainingSubtasks) return;
+    if (acceptBusy || protection.pending || !canAccept || accepted || remainingSubtasks) return;
     acceptTrigger.current = event.currentTarget;
     setAcceptBusy(true);
     try {
@@ -698,7 +717,7 @@ function TaskDrawer({ task, missingSource = false, onDraftStatus, onDiscardDraft
     className: cx("sk-btn", manual?.verified && "is-accepted", focusAcceptance && "primary"),
     onClick: acceptTask,
     "aria-disabled": accepted || acceptBusy,
-    disabled: !accepted && remainingSubtasks > 0,
+    disabled: !accepted && (remainingSubtasks > 0 || Boolean(protection.pending)),
     "aria-busy": acceptBusy || undefined,
   }, manual?.verified ? h(Icon, { name: "check", size: 13 }) : null,
     accepted ? manual.label : acceptBusy ? t("正在确认…") : acceptanceActionLabel(task)) : null;
@@ -745,13 +764,14 @@ function TaskDrawer({ task, missingSource = false, onDraftStatus, onDiscardDraft
   };
 
   const analyzeNow = async () => {
-    if (task.archived || !hasAnalysisSource || analyzeFlight.current || !beforeLeave()) return;
+    if (task.archived || !hasAnalysisSource || protection.pending || analyzeFlight.current || !beforeLeave()) return;
     const owner = {};
     analyzeFlight.current = owner;
     if (!tracePanel.current?.open) focusTaskDisclosure(tracePanel.current);
     setAnalyzeReceipt(null); setAnalyzeBusy(true);
     try {
-      const result = await command("task.analyze", { id: task.id, expectedUpdatedAt: task.updatedAt });
+      const result = await command("task.analyze", { id: task.id, expectedUpdatedAt: task.updatedAt,
+        expectedRoute: expectedModelRoute(settings, aiRoute, budgetEmpty) });
       if (analyzeFlight.current === owner) setAnalyzeReceipt(assessmentReceipt(result?.data, task.id));
     } catch (cause) {
       if (analyzeFlight.current === owner) setAnalyzeReceipt({ title: t("本次结果未确认"), text: analyzeErrorToast(cause), warn: true });
@@ -775,10 +795,10 @@ function TaskDrawer({ task, missingSource = false, onDraftStatus, onDiscardDraft
     { label: task.pinned ? t("取消置顶") : t("置顶任务"), icon: "arrow", run: () => run(t("置顶"), () => command("task.pin", { id: task.id, pinned: !task.pinned, expectedUpdatedAt: task.updatedAt }), task.pinned ? t("已取消置顶") : t("已置顶")) },
     { label: t("编辑详情"), icon: "edit", run: () => editPlanning("title") },
     { label: t("复制任务标题"), icon: "copy", run: () => copyWithToast(task.title, t("任务标题"), pushToast) },
-    { label: analyzeBusy ? t("重新研判中…") : t("重新研判"), icon: "spark", disabled: Boolean(task.archived) || !hasAnalysisSource || analyzeBusy, run: analyzeNow },
+    { label: analyzeBusy ? t("重新研判中…") : t("重新研判"), icon: "spark", disabled: Boolean(task.archived || protection.pending) || !hasAnalysisSource || analyzeBusy, run: analyzeNow },
     { label: t("查看字段保护"), icon: "lock", run: openProtection },
     "divider",
-    { label: task.archived ? t("恢复任务") : t("归档任务"), icon: "archive", disabled: Boolean(quickBusy), run: changeArchive },
+    { label: task.archived ? t("恢复任务") : t("归档任务"), icon: "archive", disabled: protection.busy, run: changeArchive },
     ...(!task.archived && canOfferLinkedArchive(task, host) ?
       [{ label: t("归档任务和主会话…"), icon: "archive", run: () => reviewNative("archive-task", task.primarySessionId) }] : []),
     // S10：删除二次确认在菜单内原位完成（keepOpen），菜单一关闭就复位，避免下次打开直接显示「确认删除任务」。
@@ -967,20 +987,30 @@ function TaskDrawer({ task, missingSource = false, onDraftStatus, onDiscardDraft
                 h("div", { className: "sk-drawer-at-a-glance" },
                   h("div", { className: cx("sk-drawer-status", roomy && !task.archived && "is-expanded"), "data-sk-reflow": "" },
                     roomy && !task.archived ? h(OptionPills, {
-                      label: t("状态"), value: statusOf(task), disabled: Boolean(quickBusy),
+                      label: t("状态"), value: statusOf(task), disabled: protection.busy,
                       options: STATUS_ORDER.map(status => ({ value: status, label: STATUS_META[status].label, dot: "is-" + status })),
                       segmented: true, compact: true, onChange: changeStatus,
                     }) : h(React.Fragment, null,
                       h("span", { className: "sk-dot is-" + statusOf(task), "aria-hidden": true }),
                       h("select", { className: "sk-select", "aria-label": t("状态"), value: statusOf(task),
-                        disabled: Boolean(quickBusy) || task.archived, onChange: event => changeStatus(event.target.value) },
+                        disabled: protection.busy || task.archived, onChange: event => changeStatus(event.target.value) },
                         STATUS_ORDER.map(status => h("option", { key: status, value: status }, STATUS_META[status].label))))),
-                  task.archived ? h("span", { className: "sk-note-tiny" }, t("已归档")) : null,
+                  task.archived ? h("span", { className: "sk-note-tiny" }, t("已归档")) :
+                    h("div", { className: "sk-status-protection", "data-locked": statusLocked || undefined },
+                      h("span", { role: "status" }, statusLocked ? h(Icon, { name: "lock", size: 12 }) : null,
+                        protection.pending === "status" ? t("保存中…") : statusLocked ? t("状态已固定") : statusMode),
+                      h("button", { type: "button", className: "sk-text", "aria-disabled": protection.busy || undefined,
+                        title: !hasAnalysisSource ? t("独立任务不会随 DSH 会话自动更新。") :
+                          statusLocked ? t("下次研判可更新状态，不会立即改卡或调用模型。") : t("研判时保留当前状态。进度需单独保护。"),
+                        onClick: () => protection.toggle("status") },
+                        statusLocked ? unlockAction : t("固定状态"))),
                   progressText ? useChecklist && firstIncomplete ? h("button", { type: "button", className: "sk-text sk-drawer-progress",
                     "aria-label": t("查看子任务") + " · " + progressText, onClick: openRemaining }, progressText, h(Icon, { name: "chevron", size: 12 })) :
                     h("span", { className: "sk-drawer-progress" }, progressText) : null,
-                  h("button", { type: "button", className: "sk-text sk-summary-edit", ref: editButton, disabled: saving,
+                  h("button", { type: "button", className: "sk-text sk-summary-edit", ref: editButton, disabled: saving || Boolean(protection.pending),
                     onClick: () => editPlanning("title") }, h(Icon, { name: "edit", size: 12 }), t("编辑"))),
+                protection.reply?.error && protection.reply.touched === "status" ?
+                  h("span", {role:"status", className:"sk-field-lock-receipt", "data-tone":"warn"}, protection.reply.text) : null,
                 pending.length ? renderPendingInteractions(pending, { openSession: openSourceSession, pushToast }) : null,
                 showAcceptance ? h("section", {
                   className: cx("sk-acceptance-summary", manual?.verified && "is-accepted"),
@@ -998,7 +1028,7 @@ function TaskDrawer({ task, missingSource = false, onDraftStatus, onDiscardDraft
                   focusAcceptance && remainingSubtasks > 0 ? h("span", { className:"sk-note-tiny" }, t("还需完成 {0} 个子任务", [remainingSubtasks])) : remainingHint()) : null,
                 h("div", { className: "sk-task-overview" },
                   !pending.length && !task.writeOverlap && !issueSignal && (overviewSignal?.text || overviewSignal?.sessionId || overviewSignal?.taskId || nextSteps[0]) ? h("div", { className: "sk-overview-item sk-drawer-next" },
-                      h("h3", null, overviewSignal?.label || t("下一步")),
+                      h("h3", null, overviewSignal?.label && overviewSignal.label !== progressText ? overviewSignal.label : t("下一步")),
                       overviewSignal?.taskId && tasks.some((item) => item.id === overviewSignal.taskId)
                         ? h("div", null, h("button", { type: "button", className: "sk-text sk-link-text", onClick: () => onOpenTask(overviewSignal.taskId) }, overviewSignal.text))
                         : overviewSignal?.text || nextSteps[0] ? h(EvidenceQuote, { text: overviewSignal?.text || nextSteps[0] }) : null,
@@ -1034,11 +1064,15 @@ function TaskDrawer({ task, missingSource = false, onDraftStatus, onDiscardDraft
             subtasks.length || enteringSubtask ? h("h3", { className: "sk-drawer-sec-title", ref: checklistHeading, tabIndex: -1 }, t("子任务")) :
               !archivedCompletion ? h("button", { type:"button", className:"sk-text sk-checklist-start", "aria-expanded":false,
                 "aria-controls":subtaskFormId, onClick:() => setEnteringSubtask(true) }, h(Icon,{name:"plus",size:13}), t("新增子任务")) : null,
-            subtasks.length ? h("span", { className: "sk-note-tiny" }, task.sessionContext?.todoCoverage
+            subtasks.length ? h("span", { className: "sk-note-tiny" }, bounded?.historical
+              ? t("历史子任务：{0}/{1}", [subtaskDone, subtasks.length]) : task.sessionContext?.todoCoverage
               ? t("已列出 {0} 项", [subtasks.length]) : `${subtaskDone}/${subtasks.length}`) : null,
             h("span", { className: "sk-grow" }),
             session.sessionId ? h("button", { type: "button", className: "sk-text", onClick: importTodos, disabled: Boolean(subtaskBusy) }, subtaskBusy === "import" ? t("导入中…") : t("从会话导入待办")) : null,
           ),
+          bounded?.value === null && task.sessionContext?.verificationPending && task.sessionContext.todoCoverage !== "partial" &&
+            subtasks.length > 0 && subtaskDone === subtasks.length ?
+            h("span", {className:"sk-note-tiny"}, t("待办已勾完，验证结果仍待确认")) : null,
           subtasks.length
             ? h(
                 "div",
@@ -1077,9 +1111,9 @@ function TaskDrawer({ task, missingSource = false, onDraftStatus, onDiscardDraft
                 h("span", { className: "sk-drawer-prop-label" }, t("优先级")),
                 roomy ? h(OptionPills, {
                   label: t("优先级"), value: task.priority || "P2", options: PRIORITY_ORDER,
-                  onChange: changePriority, disabled: Boolean(quickBusy), compact: true, segmented: true,
+                  onChange: changePriority, disabled: protection.busy, compact: true, segmented: true,
                 }) : h("select", { className: "sk-select", "aria-label": t("优先级"),
-                  value: task.priority || "P2", disabled: Boolean(quickBusy), onChange: event => changePriority(event.target.value),
+                  value: task.priority || "P2", disabled: protection.busy, onChange: event => changePriority(event.target.value),
                 }, PRIORITY_ORDER.map(priority => h("option", { key: priority, value: priority }, priority)))),
               visibleProjects.length ? h("label", { className: "sk-drawer-prop-row" },
                 h("span", { className: "sk-drawer-prop-label" }, t("项目")),
@@ -1087,7 +1121,7 @@ function TaskDrawer({ task, missingSource = false, onDraftStatus, onDiscardDraft
                   "aria-label": t("所属项目"),
                   title: visibleProjects.find((project) => project.id === task.projectId)?.name,
                   value: task.projectId || "",
-                  disabled: Boolean(quickBusy),
+                  disabled: protection.busy,
                   onChange: (event) => {
                     const projectId = event.target.value || null;
                     if ((task.projectId || null) !== projectId) void quickPatch({ projectId }, t("已更新项目归属"));
@@ -1098,7 +1132,7 @@ function TaskDrawer({ task, missingSource = false, onDraftStatus, onDiscardDraft
               h("label", { className: "sk-drawer-prop-row" },
                 h("span", { className: "sk-drawer-prop-label" }, t("到期日")),
                 h("input", { type: "date", className: "sk-drawer-date", title: t("设置或修改到期日"),
-                  value: task.dueDate || "", disabled: Boolean(quickBusy),
+                  value: task.dueDate || "", disabled: protection.busy,
                   onChange: (event) => {
                     const nextDue = event.target.value || null;
                     if ((task.dueDate || null) !== nextDue) void quickPatch({ dueDate: nextDue }, nextDue ? t("到期日已设为 {0}", [nextDue]) : t("已清除到期日"));
@@ -1126,14 +1160,15 @@ function TaskDrawer({ task, missingSource = false, onDraftStatus, onDiscardDraft
                   aiStale ? t("可能已过期") : ""].filter(Boolean).join(" · ") : t("未记录"))) : null,
               !externalOnly || task.needsAcceptanceReview || manual ? h(React.Fragment, null, h("dt", null, t("人工验收")),
                 h("dd", null, task.needsAcceptanceReview ? t("待重新验收") : manual?.label || t("无人工验收记录"))) : null),
-            h(FieldProtection, {key:task.id + ":" + task.createdAt, task, panelRef:protectionPanel, beforeChange:beforeLeave, onChanged}),
+            h(FieldProtection, {key:task.id + ":" + task.createdAt, task, panelRef:protectionPanel, protection}),
             aiInfo?.reason ? h("p", { className: "sk-trace-reason" }, aiInfo.reason) : null,
             !task.archived && hasAnalysisSource ? h("div", { className:"sk-trace-review" },
-              h("button", { type:"button", className:"sk-btn", "aria-disabled":analyzeBusy || undefined, onClick:analyzeNow },
+              h("button", { type:"button", className:"sk-btn", "aria-disabled":analyzeBusy || Boolean(protection.pending) || undefined, onClick:analyzeNow },
                 h(Icon, { name:"refresh", size:13 }), t("重新研判")),
               h("small", null, !settings?.aiEnabled ? t("只用本地规则；不会代为验收。") :
                 budgetEmpty ? t("今日研判额度已用完。当前仅可用本地规则；不会代为验收。") :
                 aiRoute?.ok === false ? t("当前模型不可用。仅可用本地规则；不会代为验收。") :
+                  aiRoute?.ok ? t("将会话摘要发送给 {0} 研判，仍需手动验收。", [modelLabel(aiRoute.provider, aiRoute.model)]) :
                   t("按当前 AI 设置研判；不会代为验收。"))) :
               !task.archived ? h("div", { className:"sk-trace-review" },
                 h("button", { type:"button", className:"sk-text", onClick:() => focusTaskDisclosure(linksPanel.current) }, t("关联 DSH 会话")),
@@ -1281,7 +1316,7 @@ function TaskDrawer({ task, missingSource = false, onDraftStatus, onDiscardDraft
               React.Fragment,
               null,
               h("div", { className: "sk-drawer-action-row" },
-                task.archived ? h("button", { type: "button", className: "sk-btn primary", disabled: Boolean(quickBusy), onClick: changeArchive }, t("恢复任务")) :
+                task.archived ? h("button", { type: "button", className: "sk-btn primary", disabled: protection.busy, onClick: changeArchive }, t("恢复任务")) :
                   focusAcceptance ? (remainingSubtasks > 0 ? remainingHint(true) : acceptanceButton) :
                   focusIssues ? h("button", { type: "button", className: "sk-btn primary sk-primary-issue", onClick: openIssues }, h(Icon, { name: "alert", size: 14 }), t("查看问题")) : null,
                 externalOnly && !reviewDelivery ? (!task.archived && !focusIssues && !focusAcceptance ?

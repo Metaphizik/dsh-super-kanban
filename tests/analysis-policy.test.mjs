@@ -64,6 +64,43 @@ test("automatic context masks common credentials before excerpting, including th
   assert.doesNotMatch(JSON.stringify(requests), /synthetic/);
 });
 
+test("automatic excerpts mask multi-part headers, embedded credentials and signed URLs before clipping", () => {
+  const marker = "synthetic-value-only";
+  for (const input of [
+    "Authorization: token " + marker,
+    "Proxy-Authorization: ApiKey " + marker,
+    "curl -H 'Cookie: sid=" + marker + "; csrf=" + marker + "'",
+    'curl --cookie "sid=' + marker + '; csrf=' + marker + '"',
+    "run --auth-token " + marker,
+    'curl --user "sample:prefix ' + marker + '" https://example.org',
+    "curl -u sample:" + marker + " https://example.org",
+    'Authorization: Digest username="sample", response="' + marker + '"',
+    "密码：" + marker,
+    "登录令牌 = " + marker,
+    "API Key: " + marker,
+    JSON.stringify({ apiToken: marker, accessKeyId: marker, secretAccessKey: marker }),
+    "db_password:\n  " + marker,
+    'Set-Cookie: auth="' + marker + '"; HttpOnly',
+    JSON.stringify({ Cookie: "sid=" + marker + "; csrf=" + marker }),
+    JSON.stringify({ payload: JSON.stringify({ apiKey: 'pre"' + marker, password: marker }) }),
+    "https://" + marker + "@example.org/repo",
+    "postgresql://reader:" + marker + "@example.org/db",
+    "https://reader:s@#" + marker + "@example.org/repo",
+    "https://example.org/object?X-Amz-Credential=" + marker + "&X-Amz-Signature=" + marker,
+    "https://example.org/object?sig=" + marker + "&next=ok",
+  ]) {
+    const text = input + "\nVerify the redirect";
+    const masked = analysisText(text);
+    assert.doesNotMatch(masked, /synthetic/);
+    assert.match(masked, /Verify the redirect/);
+    assert.equal(analysisText(masked), masked);
+    const digest = buildDigest({ users: [{ seq: 1, text }], session: {} });
+    assert.doesNotMatch(buildUserText(digest), /synthetic/);
+  }
+  const ordinary = "Review cookie handling and token usage at https://example.org/search?q=a@b";
+  assert.equal(analysisText(ordinary), ordinary);
+});
+
 test("a silent model cannot keep superseded automatic completion or replace human acceptance", () => {
   const rule = { status: "in_progress", progress: 50, reason: "one remaining", completionBasis: null };
   const options = { engine: "llm", rules: { tasks: [rule] } };

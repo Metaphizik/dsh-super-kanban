@@ -8,7 +8,7 @@
 - Host 入口 `index.mjs` 只做路由挂载与 owner 鉴权，`server/service.mjs` 协调存储、扫描、来源、模型和命令等领域模块。
 - 浏览器半边由 `client/` 源码、`locales/en.mjs` 和共享的翻译、验收判定函数经零依赖 `scripts/build-client.mjs` 装配为随包分发的单文件 `client.js`，由 DSH 模块加载器直接加载（运行时无构建、零第三方依赖）。
 - 数据目录：`$DSH_HOME/storages/super-kanban/`（`state.json`、`sessions-cache.json`、`backups/`）。
-- 数据源（只读）：`$DSH_HOME/storages/workspace.json`、`$DSH_HOME/sessions/<project>/<session>/session.v4.jsonl.zstd`、`$DSH_HOME/storages/session_projcache/sessions/<session>.json`。
+- 只读数据源包括 `$DSH_HOME/storages/workspace.json`、`$DSH_HOME/storages/session_projcache/sessions/<session>.json`、`$DSH_HOME/sessions/<project>/<session>/session.v4.jsonl[.zstd]` 和可选的 `$DSH_HOME/sessions/.segments/sessions.sqlite`。支持范围见[会话日志](ARCHITECTURE.md#会话日志)。
 - 研判、润色和快聊经 **DSH 原生 LLM 服务**（`ctx.llm`）发起，模型目录 / 默认模型 / 第三方 provider / 凭证全部由 DSH 管理；看板不直连模型端点、不读取凭证文件（模型解析与预算规则见 §5）。
 
 ## 1. 状态与优先级
@@ -301,7 +301,7 @@ DSH 模型变更事件可使缓存失效。`?refresh=1` 可主动刷新，距上
     { "id": "minimax-cn", "name": "minimax-cn", "modelCount": 0 }
   ],
   "models": [ { "provider": "deepseek-account", "id": "deepseek-flash", "name": "DeepSeek Flash" } ],
-  "failures": [ { "provider": "minimax-cn", "name": "minimax-cn", "message": "credential unavailable" } ],
+  "failures": [ { "provider": "minimax-cn", "name": "minimax-cn", "message": "Could not read model catalog" } ],
   "fetchedAt": "2026-11-08T04:00:00.000Z"
 }
 ```
@@ -311,8 +311,7 @@ DSH 模型变更事件可使缓存失效。`?refresh=1` 可主动刷新，距上
 - `default` 为实时读取的 DSH 默认选择，含 `provider` 和 `model`，也可以为 `null`。
 - `providers[]`：已注册的模型提供方（`modelCount` 是该 provider 的可用模型数，可以为 0）。
 - `models[]`：全部可用模型的扁平列表（`provider/id/name`），客户端按 provider 分组展示。
-- `failures[]`：**provider 列表本身读取失败**的原因（网络/超时等）；「provider 正常但 `modelCount:0`」不算失败，
-  多数是未配置凭证或未登录——客户端需要区分这两种空态，不能把失败误报成「未配置」。
+- `failures[]` 记录提供方列表或某个模型目录的读取错误。提示按当前请求语言生成，省略服务商返回的原始错误和凭据。正常返回空目录时 `modelCount:0`，不计入失败。
 - 错误：端点为 owner 鉴权（非 owner 403），无 `llm` 服务时仍返回 `200` + `catalogAvailable:false`，不返回 5xx。
 - `GET /state` 只返回当前解析结果 `aiRoute`（见 §5.2）。目录读取失败时，已注册的模型仍可调用。
 
@@ -329,19 +328,19 @@ DSH 模型变更事件可使缓存失效。`?refresh=1` 可主动刷新，距上
 | `idea.delete` | `{id, expectedUpdatedAt?}` | 删除便签，返回 `{removed: true}` |
 | `idea.clearDone` | `{items?: [{id, expectedUpdatedAt}]}` | 按确认时的清单删除已完成便签，返回 `{removed}`。旧客户端传 `{}` 时仍清理全部已完成项。 |
 | `idea.promote` | `{id, expectedUpdatedAt?, ...taskFields}` | 创建手动任务并标记便签已完成，两项变更一并保存。默认以首行为标题、全文为备注，返回任务 |
-| `task.update` | `{id, patch: {...}, lockFields?: string[], expectedUpdatedAt?}` | 用户编辑；`lockFields` 中字段加锁，版本冲突返回 409。界面保存标题时会把 `title` 加入锁定，扫描不再覆盖 |
+| `task.update` | `{id, patch: {...}, lockFields?: string[], expectedUpdatedAt?}` | 状态实际变化时自动锁定。只固定当前值可传空 patch 和 `lockFields: ["status"]`。锁定其他字段不受影响，版本冲突返回 409 |
 | `task.move` | `{id, status, index?, expectedUpdatedAt?}` | 拖拽换列。位置须为整数，卡片版本已变化时返回 409 |
 | `task.archive` | `{id, archived: boolean, expectedUpdatedAt?}` | 归档 / 恢复（支持乐观锁校验） |
 | `task.nativeArchivePreview` | `{id, sessionId, expectedUpdatedAt, withTask?}` | 只读核对 DSH 主会话。`withTask: true` 为未归档卡片预览，其他情况要求卡片已归档。卡片保存后用新修订号再次核对，由 DSH 宿主执行会话归档。 |
 | `task.delete` | `{id, expectedUpdatedAt?}` | 删除并写入 `recovery`；从其他卡片移除指向本卡的关系，保存恢复所需信息 |
 | `task.relink` | `{id, sessionIds: string[]}` | 手动改来源会话（**Host 接口已支持，当前 UI 未暴露**，保留给后续版本） |
-| `task.unlock` | `{id, fields?: string[], expectedUpdatedAt?}` | 解除所选字段的人工保护，允许后续规则或 AI 更新；操作本身不触发研判 |
-| `task.analyze` | `{id}` | 立即重跑研判：**只研判主来源会话**（`primarySessionId`，旧卡回退 `sessions[0]`）；一次最多 1 个预算单位；与扫描 / 其他 AI 命令互斥（见下）；AI 不可用/超预算自动降级规则 |
+| `task.unlock` | `{id, fields?: string[], expectedUpdatedAt?}` | 仅解除指定的保护。省略 fields 表示全部解除，空数组、未知字段和错误类型返回 400。解锁不触发研判 |
+| `task.analyze` | `{id, expectedUpdatedAt?, expectedRoute?}` | 只重判主来源会话（`primarySessionId`，旧卡回退 `sessions[0]`）。一次最多 1 个预算单位。与扫描和其他 AI 命令互斥，模型不可用或超预算时使用本地规则 |
 | `task.continuePrompt` | `{id, target: "session"\|"newSession", purpose?, sessionId?}` | 本地生成续做草稿，`sessionId` 可指定当前任务的任一关联会话 |
 | `task.accept` | `{id, expectedUpdatedAt?}` | 人工验收并锁定完成状态，同时清空 `review`。归档任务须先恢复。还有未完成子任务或修订过期时返回 409。 |
 | `task.confirmCompleted` | `{id, expectedUpdatedAt?}` 或 `{ids, revisions?}` | 对含手动完成但未验收任务的单项或整批选择明确记录验收。旧 Host 不认识此命令时提示更新并重启，不降级为可能假成功的旧命令。 |
 | `task.acknowledgeReview` | `{ id, sessionId, seq, at, expectedUpdatedAt? }` | 确认已查看指定会话轮次，保留任务状态和进度。轮次变化返回 409。 |
-| `task.polishPrompt` | `{id, prompt}` | 返回可核对的 AI 润色稿。输入和输出上限均为 3000 字符，超长或截断的模型结果返回原稿。与扫描及其他 AI 命令互斥，模型调用计 1 个预算单位 |
+| `task.polishPrompt` | `{id?, prompt, expectedRoute?}` | 返回可核对的 AI 润色稿。输入和输出上限均为 3000 字符，超长或截断的模型结果返回原稿。与扫描及其他 AI 命令互斥，模型调用计 1 个预算单位 |
 | `task.importTodos` | `{id, expectedUpdatedAt?}` | 从主会话导入待办。可完整核对的新快照（含显式空清单）替换该来源未手改的旧项；无快照、无法证明来源、清单已锁定或快照不完整时不据此移除旧项。导入后有未完成项，活跃的已完成卡会重开并保留旧验收记录；归档的已完成卡不可因此增加未完成项 |
 | `task.toggleSubtask` | `{id, subtaskId, done, expectedUpdatedAt?}` | 更改单项完成状态并保留人工决定 |
 | `task.addSubtask` | `{id, text, expectedUpdatedAt?}` | 新增子任务 |
@@ -383,6 +382,10 @@ DSH 模型变更事件可使缓存失效。`?refresh=1` 可主动刷新，距上
 
 归档卡的 `task.analyze` 在读取会话或调用模型前返回 409；归档期间不写回后台研判，也不为该归档来源另建替身卡。同一会话的其他活跃卡仍可更新。若在手动重判期间归档或恢复，旧结果不会覆盖当前卡片；已发出的模型请求仍记入看板预算。
 
+当前客户端对 `task.analyze` 和 `task.polishPrompt` 提交 `expectedRoute`。值为界面显示的 `{provider, model}`，仅允许本地处理时为 `null`。在即将调用模型时才核对，接收方变化或未获允许会返回 `409 route-changed`，不发送内容也不扣额度。旧客户端可省略此字段。
+
+显式导入待办时，即使清单没变，也会核对此轮是否仍缺验证、只完成一个阶段或存在其他未完成依据。旧的自动完成结论可能撤回。固定的状态与人工验收保留，主动导入未完成条目的重开规则仍适用。
+
 `task.analyze` 返回（客户端据此提示引擎与本次消耗）：
 
 ```jsonc
@@ -399,7 +402,7 @@ DSH 模型变更事件可使缓存失效。`?refresh=1` 可主动刷新，距上
 - 当同一会话对应多张拆分卡时，显式重判只尝试更新所选卡。没有唯一可靠结果时返回 `unchanged: true`，保留原卡和修订号；已经发生的模型用量仍按实记账，不以此将整条会话视为已处理。
 - `creationSource` 区分首次创建与最近引擎；编辑或重新研判不会改写创建来源。新研判事件可以带 `history.engine`。旧记录缺少该字段时不推断是模型还是规则。人工验收继续用独立的人工确认凭据，不从引擎、进度或状态倒推。
 - **一次 `task.analyze` 最多消耗 1 个预算单位**（一次 analyze，内部重试不重复计）：即使判定「无需建卡」
-  （`ignore: true` 且任务列表为空）也消耗 1 次。此时命令返回 `ignored: true`，保留原卡字段和修订号。空任务但未明确跳过时先请求模型纠正。返回的 `tokens` 包含本次操作所有已报告用量的尝试。
+  （`ignore: true` 且任务列表为空）也消耗 1 次。通常返回 `ignored: true`，保留原卡字段和修订号。若原来的自动完成依据已失效，则用当前规则重新核对，返回 `engine: "rules"` 和 `ignored: false`。空任务但未明确跳过时先请求模型纠正。返回的 `tokens` 包含本次操作所有已报告用量的尝试。
 - AI 不可用或本次预算不足时用规则引擎重判，`engine:"rules"`，`message` 说明原因（会话日志解析失败除外：返回 400）。
 
 `task.continuePrompt` 返回：
@@ -449,7 +452,7 @@ DSH 模型变更事件可使缓存失效。`?refresh=1` 可主动刷新，距上
 查询单次工具调用的结构化只读详情，供看板内「知情审批」展示待执行命令、工作目录与参数摘要。
 必选 query：`?callId=<callId>`（长度 1–200 且不含控制字符）；`sessionId` 同样经 `decodeId` 校验，非法参数返回 `400 invalid-input`。
 
-Host 优先从 `ctx.on("session/event")` 维护的有界内存 LRU（最多 200 条实时 `tool/call` 与 `working-directory/change`）即时返回，未命中时由后台线程查询该会话的 `session.v4.jsonl.zstd` 日志，仅向宿主返回本次调用的详情；查询成功但未找到时返回 `200` 与 `found: false`（不返回 404）。
+Host 优先从 `ctx.on("session/event")` 维护的有界内存 LRU 返回实时调用信息。工作目录与执行主机取自调用时的宿主投影或 `workspace-root/change` 事件，兼容旧的 `working-directory/change`。未命中时由后台线程查询会话日志，查不到返回 `200` 与 `found: false`。客户端按审批请求实例隔离预览，调用标识、工具或上下文不匹配时需回原会话核对。
 
 ```jsonc
 {
@@ -461,6 +464,9 @@ Host 优先从 `ctx.on("session/event")` 维护的有界内存 LRU（最多 200 
     "command": "npm test && npm run validate",  // bash/shell/pwsh 取 command/script/code，terminal_send 取 text（≤4000 字）
     "path": null,                              // 文件工具的目标路径（≤400 字）
     "cwd": "/path/to/workspace",               // 工具调用时的工作目录（≤400 字）
+    "hostId": "build",                         // 远程执行主机标识，本地省略，无法确认时为 null
+    "approvalContextComplete": true,
+    "truncated": false,
     "description": null,
     "justification": "Run verification suite", // 模型给出的越权理由（≤600 字）
     "sandboxPermissions": "workspace-write",
@@ -532,7 +538,7 @@ Host 只构造用户文本和助手文本消息。
 
 `acceptanceCriteria` 是用户填写的多行验收条件，上限 600 字。`task.create` 接受该字段，`task.update` 在 `patch` 中接受，空字符串清空。自动研判保留此字段。有验收条件的未完成任务在会话提供完成依据时标为 `attention: "acceptance"`。`task.accept` 写入 `completionBasis: "user"`，并保留子任务的人工勾选状态。显式合并保留双方验收条件，超出上限时返回错误，合并撤销恢复各自条件。 已人工验收的卡片在实际更改或清空条件时撤销当前凭据（`completionBasis: null`、`needsAcceptanceReview: true`），保留完成列、状态锁与历史；仅改备注或首尾空白不撤销。再次验收清除该标记，合并撤销恢复原卡快照。
 
-`completionBasis` 取值为 `"user"`（用户设置完成或验收，单凭此值不能认定已验收）、`"session_goal"`（DSH 目标完成）、`"session_todos"`（本轮待办全部完成）或 `"history_completed"`（正常结束且沉寂超过 7 天的历史会话由 AI 研判完成）。在新用户消息已到而新回合尚未形成新证据时，本地规则不会继承上轮的完成信号或待回复提示，不影响人工验收与锁定字段。沉寂超过 7 天的旧会话不会生成 `review` / `interrupted` / `waiting_user` 提示；其中 `history_completed` 卡片在关联会话重新活跃或产生新轮次时会自动重开为 `in_progress` 并清空 `completionBasis`。
+`completionBasis` 新写入的值包括 `user`（手动完成或验收，不能单凭此值推断验收）、`session_goal`（DSH 目标完成）和 `session_todos`（当前轮完整待办全部完成）。兼容旧的 `history_completed`，后续不再按闲置时间判完成。若 `sessionContext.verificationPending` 为真，保留已完成步骤并标明待验证。若 `progressUnconfirmed` 为真，当前清单不能说明整体完成度。用户设置的进度锁优先。
 
 `writeOverlaps` 是最近 15 分钟内同一 Git 工作树和文件的写入证据分组，每组形如 `{ path, sessions: [{ id, at, seq }] }`。Host 从当前未结束轮次的成功 `write`、`edit` 结果提取证据。客户端只对至少两个由 DSH 确认运行中且没有待交互请求的会话显示提示。记录使用工作树相对路径，并保留来源会话和结果序号。
 
@@ -606,15 +612,19 @@ data: {"reason":"init"|"scan"|"task"|"settings","tasksChanged":2}
 ctx.get("uiWorkspace").openSession(sessionId);
 // 实时状态与原生待交互（通过 slot 提供的 useSessionStatus 获取；仅在对象携带 answer 方法且仍可作答时提供看板内审批）
 // - 工具审批：pending.kind === "approval" → pending.answer("allowed-once" | "rejected")
-// - 方案审阅：pending.kind === "plan-review" → pending.answer({ answers: [{ id, selected: [approve.label] }] })（RPC 通道补调 dismiss）
-// - 应用授权：pending.kind === "question" 且 questions[0].intent.kind === "approval" → pending.answer(...)
-// 新建会话并预置提示词
-ctx.get("uiWorkspace").startSession(workspaceId, { prompt });
-// 把提示词放入输入框（不发送）
-const binding = ctx.get("sessions").binding(sessionId);   // 可轮询最多 ~3s
-ctx.get("conversation").input.requestDraftInitialization(binding, {
-  prompt, whenDraftExists: "replace",                    // 或 "keep"
-});                                                      // "applied" | "preserved" | "blocked"
+// - 方案审阅从单个问题的 detail 取正文，展开后按 intent.approve 匹配真实选项
+//   pending.answer({ answers: [{ id, selected: [approve.label] }] })，RPC 通道成功后补调 dismiss
+// - review 数组为历史答案。应用请求仅在用户勾选「记住」时才使用 intent.remember 的批准或拒绝选项
+// - 系统输入权限仅限当前会话。未知结构、已关闭或失效的通道不在看板内提交
+// 新会话在选中前预置提示词，已有草稿保留，不自动发送
+await ctx.get("uiWorkspace").openWorkspace(workspaceId, (sessionId) => {
+  const binding = ctx.get("sessions").binding(sessionId);
+  if (!binding) throw new Error("session unavailable");
+  const result = ctx.get("conversation").input.requestDraftInitialization(binding, {
+    prompt, whenDraftExists: "keep",
+  });
+  if (result === "blocked") throw new Error("draft blocked");
+});
 // 产物在 DSH 文档预览中打开，先确保有已挂载的会话界面
 ctx.get("sidebarRight").openResource(
   `dsh-resource://file/session/${encodeURIComponent(sessionId)}/${path.split("/").map(encodeURIComponent).join("/")}`,

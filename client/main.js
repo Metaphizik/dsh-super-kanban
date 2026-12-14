@@ -189,9 +189,10 @@ window.__ModuleLoader__.load({
     }
 
     function taskProgressLabel(task) {
-      const bounded = boundedTodoProgress(task);
-      if (bounded) return bounded.value === null ? t("进度未知") : t("会话待办 {0}/{1}", [bounded.done, bounded.total]);
       if (task.lockedFields?.includes("progress") && pct(task.progress) !== null) return t("手动 {0}%", [pct(task.progress)]);
+      const bounded = boundedTodoProgress(task);
+      if (bounded?.value === null) return task.sessionContext?.verificationPending ? t("待验证") : t("进度未知");
+      if (bounded) return t("会话待办 {0}/{1}", [bounded.done, bounded.total]);
       if (!hasPendingSessionTurn(task)) {
         const items = subtasksOf(task);
         if (items.length) return t("{0}/{1} 项", [items.filter((item) => item.done).length, items.length]);
@@ -506,9 +507,9 @@ window.__ModuleLoader__.load({
     }
 
     function progressOf(task) {
+      if (task.lockedFields?.includes("progress") && pct(task.progress) !== null) return pct(task.progress);
       const bounded = boundedTodoProgress(task);
       if (bounded) return bounded.value ?? 0;
-      if (task.lockedFields?.includes("progress") && pct(task.progress) !== null) return pct(task.progress);
       if (hasPendingSessionTurn(task)) return pct(task.progress) ?? 0;
       const subtasks = subtasksOf(task);
       if (subtasks.length) return Math.round((subtasks.filter((item) => item.done).length / subtasks.length) * 100);
@@ -592,6 +593,11 @@ window.__ModuleLoader__.load({
 
     function isHostAbsolutePath(value) {
       return /^(?:\/|[a-z]:[/\\]|\\\\)/i.test(value);
+    }
+
+    // Keep the file that was delivered even if its session later changes root.
+    function artifactHostPath(artifact) {
+      return isHostAbsolutePath(artifact.absPath) ? artifact.absPath : artifact.path;
     }
 
     function fileNameOf(path) {
@@ -2086,23 +2092,23 @@ window.__ModuleLoader__.load({
     function ArtifactEntry({ artifact, task, host, desktopFiles, pushToast, beforePreview, onPreview, details }) {
       const [anchor, setAnchor] = React.useState(null);
       const triggerRef = React.useRef(null);
-      const fullPath = [artifact.absPath, artifact.path].find(isHostAbsolutePath);
+      const location = artifactHostPath(artifact);
+      const fullPath = isHostAbsolutePath(location) ? location : "";
       const primarySession = sessionContextOf(task).sessionId;
       const sessionId = artifact.sessionId || primarySession;
-      const canPreview = !artifact.missing && Boolean(artifact.path && sessionId);
-      const fileName = fileNameOf(fullPath || artifact.path) || artifact.name;
-      const location = fullPath || artifact.path;
+      const canPreview = !artifact.missing && Boolean(location && sessionId);
+      const fileName = fileNameOf(location) || artifact.name;
       const source = artifact.sessionId && artifact.sessionId !== primarySession
         ? task.sessions?.find((session) => session.id === artifact.sessionId)?.title : task.workspaceTitle;
       const tooltip = [source, location || fileName, artifact.missing ? t("文件不可用") : ""].filter(Boolean).join("\n");
       const copy = (value, label) => () => copyWithToast(value, label, pushToast);
       const preview = async () => {
         if (beforePreview && !beforePreview()) return;
-        if (await host.openResource?.(sessionId, artifact.path)) onPreview?.();
+        if (await host.openResource?.(sessionId, location)) onPreview?.();
         else pushToast(t("当前环境无法打开文件预览"), "error");
       };
       const native = async (action) => {
-        if (!(await host.openNativeFile?.(fullPath || artifact.path, action, sessionId))) {
+        if (!(await host.openNativeFile?.(location, action, sessionId))) {
           pushToast(action === "reveal" ? t("无法在文件管理器中定位该文件") : t("无法用默认应用打开该文件"), "error");
         }
       };

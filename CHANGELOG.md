@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.12.7] - 2026-12-14
+
+- 本次从公开版 0.12.5 升级，包含未单独发布的 0.12.6 开发版改动。
+- 任务详情增加「固定状态」，手动改列自动固定。解除保护不会立即重判。合并任务时保留目标卡自己的状态和进度锁。
+- 仅讨论不推进任务，未验证或只完成阶段工作时保留未完成状态。模型建议和闲置天数不能独立证明完成。已固定完成的卡不再把新待办自动勾成已完成。
+- 修复同名待办、长清单、空进度锁和模型跳过研判造成的错误进度。列表显示固定标识，窄屏优先显示任务标题，批量验收说明受限原因。
+- 新要求到达后，旧清单标为历史，保留勾选但不代算新进度。初次浏览已连接的本地工具时，刷新尚未结束也可以按 Esc 退出。
+- 重新研判和润色前核对接收模型。窗口之间的选择不一致时停止发送，保留草稿和调用额度。补充快聊对仅提供预备调用接口的宿主支持。
+- 增加 DSH 0.3.0-rc.2 支持。方案审批按宿主实际选项提交，电脑操作区分本次会话和记住选择。重复调用编号不会沿用旧命令预览。
+- 支持明文 v4 日志和 SQLite 第 3 版中未冷归档的会话，按会话核对版本和分支继承边界。跳过冷归档与冲突副本，避免旧研判覆盖新内容。
+- 补查文件被等大小替换、SQLite 压缩事件不完整等情况。升级后首次扫描会重新核对旧版文件缓存。
+- 跟随工作目录和执行主机切换，预览优先使用交付时的绝对路径。修复首轮序号为零、同轮追加要求、目标编辑与工具结果替换导致的进度误判。
+- 补齐模型纠错所需的消息来源，隔离目录刷新、超时与语言选择。自动研判加强对认证头、Cookie、签名链接和嵌套凭据的遮盖。
+- 重复使用工具编号时保留每次执行证据，自动研判仍按不同编号计数。修复 Windows 悬浮入口与标题栏重叠。
+
+English. Lock a task's status, keep unfinished verification visible, and distinguish discussion from progress. Reviews and draft polishing check the selected model before sending. This release adds DSH 0.3.0-rc.2 support, request-specific approval previews, plain v4 logs and read-only SQLite schema 3 sessions. It also fixes duplicate checklist items, stale file reads, narrow layouts, execution host selection, model retries and credential masking.
+
 ## [0.12.5] - 2026-12-13
 
 - 兼容 DSH 0.3.0-rc.1 的桌面文件接口，保留旧版打开和定位操作。
@@ -676,7 +693,8 @@ workspace into a maintainable task board.
   v0.5.0 model requests go through the DSH native model service — see the
   current SECURITY.md.)*
 
-[Unreleased]: https://github.com/topmindspace/dsh-super-kanban/compare/v0.12.5...HEAD
+[Unreleased]: https://github.com/topmindspace/dsh-super-kanban/compare/v0.12.7...HEAD
+[0.12.7]: https://github.com/topmindspace/dsh-super-kanban/compare/v0.12.5...v0.12.7
 [0.12.5]: https://github.com/topmindspace/dsh-super-kanban/compare/v0.12.4...v0.12.5
 [0.12.4]: https://github.com/topmindspace/dsh-super-kanban/compare/v0.12.3...v0.12.4
 [0.12.3]: https://github.com/topmindspace/dsh-super-kanban/compare/v0.12.2...v0.12.3

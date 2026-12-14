@@ -349,3 +349,68 @@ test("Import todos withdraws a superseded native Done immediately, without waiti
   assert.equal(imported.status, "in_progress"); assert.equal(imported.completionBasis, null); assert.equal(imported.progress, null);
   const replay = await ok("task.importTodos"); assert.equal(replay.updatedAt, imported.updatedAt);
 });
+
+for (const label of ["Same check", "One shared checklist label beyond the forty character display limit"]) {
+  test("an open task hidden by a repeated or clipped label still counts: " + label, async t => {
+    const { f, ok, command, snapshot, end, scan, card } = fixture(t, state => { state.tasks[0].acceptanceCriteria = ""; });
+    snapshot([[label, true], [label.length > 40 ? label + " (second)" : label, false]]); end();
+    await scan();
+    const assertPending = current => {
+      assert.equal(current.status, "in_progress");
+      assert.equal(current.progress, 50);
+      assert.ok(current.subtasks.some(x => !x.done));
+    };
+    assertPending(card());
+    f.restart();
+    assertPending(await ok("task.importTodos"));
+    assertPending((await ok("task.analyze")).task);
+    assert.equal((await command("task.accept")).status, 409);
+    snapshot([[label, true]]); end(); await scan();
+    assert.equal(card().status, "done");
+    assert.equal(card().progress, 100);
+  });
+}
+
+for (const note of ["构建完成，还没跑测试。", "只完成了第一阶段。"]) {
+  test("manual import checks new evidence even when the pending verification leaves the plan intact: " + note, async t => {
+    const { f, append, ok, snapshot, end, scan, card } = fixture(t, state => { state.tasks[0].acceptanceCriteria = ""; });
+    snapshot([["Build", true]]); end(); await scan();
+    const first = card();
+    assert.equal(first.status, "done");
+    append("user/message", { content: "Finish the follow-up and verify the result." });
+    append("turn/start", { turn: 2 });
+    append("assistant/message", { message: { content: note } }); end();
+    const current = await ok("task.importTodos");
+    assert.equal(current.status, "in_progress");
+    assert.equal(current.progress, null);
+    assert.equal(current.completionBasis, null);
+    assert.deepEqual(current.subtasks, first.subtasks);
+    assert.equal(current.sessionContext.progressUnconfirmed, true);
+    f.restart();
+    assert.deepEqual(await ok("task.importTodos"), current);
+    await scan();
+    assert.equal(card().progress, null);
+  });
+}
+
+for (const accepted of [false, true]) {
+  test("new verification evidence alone preserves " + (accepted ? "manual acceptance" : "a pinned status and progress"), async t => {
+    const { append, ok, snapshot, end, scan, card } = fixture(t, state => { state.tasks[0].acceptanceCriteria = ""; });
+    snapshot([["Build", true]]); end(); await scan();
+    const before = accepted ? await ok("task.accept") :
+      await ok("task.update", { lockFields: ["status", "progress"], patch: { progress: 42 } });
+    append("user/message", { content: "Check the final deployment." });
+    append("turn/start", { turn: 2 });
+    append("assistant/message", { message: { content: "Awaiting access. Verification pending." } }); end();
+    const imported = await ok("task.importTodos");
+    await scan();
+    for (const current of [imported, card()]) {
+      assert.equal(current.sessionContext.verificationPending, true);
+      assert.equal(current.status, "done");
+      assert.equal(current.completionBasis, before.completionBasis);
+      assert.deepEqual(current.lockedFields, before.lockedFields);
+      assert.equal(current.progress, before.progress);
+      assert.equal(current.acceptedAt, before.acceptedAt);
+    }
+  });
+}

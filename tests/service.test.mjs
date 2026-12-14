@@ -16,7 +16,7 @@ import { EventEmitter } from "node:events";
 import { Readable } from "node:stream";
 
 import { createKanbanService } from "../server/service.mjs";
-import { SESSION_FILE_NAME } from "../server/sessions.mjs";
+import { SESSION_FILE_NAME, sessionFileSignature } from "../server/sessions.mjs";
 import { createEmptyState, createStore, TEXT_LIMITS } from "../server/store.mjs";
 import { DatabaseSync } from "node:sqlite";
 import { readLocalIndex } from "../server/local-sources.mjs";
@@ -53,7 +53,7 @@ function writeFileDeep(file, content) {
  *   - "freshPending": latest todo is fresh and unfinished → in_progress
  *   - "freshDone": latest todo is fresh and all completed → done
  *   - "stalePending": todo snapshot predates the last turn and is unfinished;
- *     with a deliverable that still means done, while extractSubtasks() skips it.
+ *     the deliverable needs review. A manual card can explicitly import the list.
  */
 function seedSessionHome(
   home,
@@ -257,6 +257,20 @@ function readStateFile(home) {
   return JSON.parse(fs.readFileSync(path.join(home, "storages", "super-kanban", "state.json"), "utf8"));
 }
 
+test("corrupt board recovery identifies the backup without logging JSON fragments or home directories", async t => {
+  const broken = "private-document-content";
+  const { home, messages } = await setup(t, { prepare(dir) {
+    writeFileDeep(path.join(dir, "storages", "super-kanban", "state.json"), broken);
+  } });
+  const output = messages.warns.join("\n");
+  assert.match(output, /backups\/state\.json\..*\.corrupt/);
+  assert.ok(!output.includes(home));
+  assert.doesNotMatch(output, /private/);
+  const dir = path.join(home, "storages", "super-kanban", "backups");
+  const backup = fs.readdirSync(dir).find(name => name.endsWith(".corrupt"));
+  assert.equal(fs.readFileSync(path.join(dir, backup), "utf8"), broken);
+});
+
 test("idea pad persists notes and promotes an idea only after a task is created", async (t) => {
   const { service, home } = await setup(t);
   assert.deepEqual((await request(service)).json.ideas, []);
@@ -347,13 +361,16 @@ function readCacheFile(home) {
   return JSON.parse(fs.readFileSync(path.join(home, "storages", "super-kanban", "sessions-cache.json"), "utf8"));
 }
 
+// Keep polling independent of tests that advance the scheduler's fake timers.
+// A tight setImmediate loop spends CPU serializing full boards while a worker reads.
+const pollTimer = setTimeout;
 async function waitForScan(service, { timeoutMs = 3000 } = {}) {
   const started = performance.now();
   for (;;) {
     const { json } = await request(service, { route: "/state" });
     if (json.scan.state !== "running") return json.scan;
     if (performance.now() - started > timeoutMs) throw new Error("scan did not finish in time");
-    await new Promise(setImmediate);
+    await new Promise(resolve => pollTimer(resolve, 5));
   }
 }
 
@@ -1261,7 +1278,7 @@ test("a corrupt log that replaces a healthy one updates its cache signature", as
 
   const after = readCacheFile(home).sessions["sess-alpha"];
   const stat = fs.statSync(file);
-  assert.equal(after.sigKey, `${stat.size}:${stat.mtimeMs}`, "cache must track the current signature");
+  assert.equal(after.sigKey, sessionFileSignature(stat), "cache must track the current signature");
   assert.match(after.meta.parseError, /decompress-failed/);
   assert.equal(after.meta.title, before.meta.title, "the last good metadata is preserved");
 });
@@ -1428,7 +1445,7 @@ test("a deliverable and a stale checklist require review instead of auto-closing
   const imported = await command(service, "task.importTodos", { id: task.id });
   assert.equal(imported.json.data.subtasks.length, 2);
   assert.ok(imported.json.data.subtasks.some((subtask) => subtask.done === false));
-  assert.equal(imported.json.data.progress, 50);
+  assert.equal(imported.json.data.progress, 50, "the owner deliberately imported this checklist into a manual card");
 
   const analyzed = await command(service, "task.analyze", { id: task.id });
   const next = analyzed.json.data.task;
@@ -3190,8 +3207,8 @@ test("first scan defaults to 7 days and backfilled stale sessions never flood re
   const wide = (await request(service, { route: "/state" })).json;
   const oldDone = wide.tasks.find((task) => task.primarySessionId === "sess-old-done");
   const oldInt = wide.tasks.find((task) => task.primarySessionId === "sess-old-int");
-  assert.equal(oldDone.status, "done");
-  assert.equal(oldDone.completionBasis, "history_completed");
+  assert.equal(oldDone.status, "backlog", "age cannot prove completion");
+  assert.ok(!oldDone.completionBasis);
   assert.equal(oldDone.attention, null);
   assert.equal(oldInt.status, "backlog", "stale interrupted session is never forced into review");
   assert.equal(oldInt.attention, null);
@@ -3286,11 +3303,11 @@ test("upgrade scan settles legacy stale review/interrupted auto cards while prot
   await waitForScan(service);
   const byId = new Map((await request(service, { route: "/state" })).json.tasks.map((task) => [task.id, task]));
 
-  assert.equal(byId.get("t_llm_done").status, "done");
-  assert.equal(byId.get("t_llm_done").completionBasis, "history_completed");
+  assert.equal(byId.get("t_llm_done").status, "backlog", "age cannot prove completion");
+  assert.ok(!byId.get("t_llm_done").completionBasis);
   assert.equal(byId.get("t_llm_done").attention, null);
-  assert.equal(byId.get("t_llm_done_en").status, "done");
-  assert.equal(byId.get("t_llm_done_en").completionBasis, "history_completed");
+  assert.equal(byId.get("t_llm_done_en").status, "backlog", "age cannot prove completion");
+  assert.ok(!byId.get("t_llm_done_en").completionBasis);
   assert.equal(byId.get("t_rules_stale").status, "backlog");
   assert.equal(byId.get("t_rules_stale").attention, null);
   assert.equal(byId.get("t_interrupted").status, "backlog");
@@ -3438,6 +3455,39 @@ test("board.reset saves a restore point, clears auto cards, preserves manual/usa
   assert.ok(!persisted.tasks.some((task) => task.primarySessionId === "sess-old"), "10-day-old session stays outside 3-day window");
 });
 
+test("live approval previews pin the DSH execution host and directory at call time, including resumed sessions", async t => {
+  let emit, directory;
+  const { service } = await setup(t, { ctx: {
+    on(name, fn) { if (name === "session/event") emit = fn; },
+    get(name) { if (name === "workingDirectory") return directory; },
+  } });
+  const session = { id: "live-root", header: { cwd: "/original" } };
+  const move = data => emit(session, { type: "workspace-root/change", data });
+  const call = callId => emit(session, { type: "tool/call", data: { callId, name: "bash", arguments: { command: "pwd" } } });
+  const read = async id => (await request(service, { route: "/session/live-root/tool-call", search: "?callId=" + id })).json.toolCall;
+  move({ cwd: "/local", host: { id: "build", cwd: "/remote" } });
+  emit(session, { type: "working-directory/change", data: { cwd: "/legacy" } });
+  call("remote");
+  move({ cwd: "/other", host: {} });
+  call("incomplete");
+  move({ cwd: "/other" });
+  call("local");
+  const remote = await read("remote");
+  assert.equal(remote.hostId, "build");
+  assert.equal(remote.cwd, "/remote");
+  assert.equal((await read("incomplete")).approvalContextComplete, false);
+  assert.equal((await read("local")).cwd, "/other");
+  assert.ok(!(await read("local")).hostId);
+  directory = { get: () => "/resumed", host: () => ({ id: "other", cwd: "/resumed-on-host" }) };
+  call("resumed");
+  assert.equal((await read("resumed")).hostId, "other");
+  assert.equal((await read("resumed")).cwd, "/resumed-on-host");
+  call("local");
+  assert.equal((await read("local")).hostId, "other");
+  emit(session, { type: "tool/call", data: { callId: "local" } });
+  assert.equal(await read("local"), null);
+});
+
 test("GET /session/:id/tool-call resolves live session/event calls and falls back to disk logs", async (t) => {
   let emitSessionEvent = null;
   const { service } = await setup(t, {
@@ -3462,6 +3512,9 @@ test("GET /session/:id/tool-call resolves live session/event calls and falls bac
   assert.equal(fromDisk.json.found, true);
   assert.equal(fromDisk.json.toolCall.name, "write");
   assert.equal(fromDisk.json.toolCall.path, "README.md");
+  emitSessionEvent({ id: "sess-alpha" }, { type: "tool/call", data: { callId: "call-1" } });
+  const replaced = await request(service, { route: "/session/sess-alpha/tool-call", search: "?callId=call-1" });
+  assert.deepEqual(replaced.json, { ok: true, found: false, toolCall: null });
 
   // Unknown callId returns found: false (200, no noisy 404).
   const missing = await request(service, { route: "/session/sess-alpha/tool-call", search: "?callId=call-unknown" });

@@ -45,9 +45,10 @@ class MockResponse {
   flushHeaders() {}
 }
 
-function call(service, { method = "GET", route = "/ai/models", body } = {}) {
+function call(service, { method = "GET", route = "/ai/models", body, language } = {}) {
   const req = new EventEmitter();
   req.headers = body !== undefined ? { "content-type": "application/json" } : {};
+  if (language) req.headers["x-super-kanban-locale"] = language;
   req.destroyed = false;
   req.destroy = () => {
     req.destroyed = true;
@@ -318,6 +319,37 @@ test("a hanging provider is cut off by the catalog timeout without hiding the ot
   assert.deepEqual(json.failures, [{ provider: "slow", name: "slow", message: "读取模型目录超时" }]);
 });
 
+test("provider enumeration errors never masquerade as an empty configured list", async t => {
+  const host = makeHost();
+  const { service } = await setup(t, { host });
+  for (const enumerate of [() => { throw new Error("fixture details"); }, () => null]) {
+    host.llm.listProviders = enumerate;
+    host.onHandlers.find(entry => entry.event === "llm/adapters-updated").handler();
+    const { status, json } = await getCatalog(service);
+    assert.equal(status, 200);
+    assert.deepEqual(json.failures, [{ provider: "", name: "", message: "读取模型目录失败" }]);
+    assert.doesNotMatch(JSON.stringify(json), /fixture details/);
+    assert.equal((await call(service, { route: "/state" })).json.aiRoute.ok, false);
+  }
+});
+
+test("catalog failures follow each reader's language without refetching or exposing provider diagnostics", async t => {
+  const host = makeHost({ models: {
+    "deepseek-account": Object.assign(new Error("fixture details"), { code: "TIMEOUT" }),
+    "minimax-cn": new Error("fixture details"),
+  } });
+  const { service } = await setup(t, { host });
+  for (const [language, messages] of [
+    ["zh", ["读取模型目录超时", "读取模型目录失败"]],
+    ["en", ["Model catalog read timed out", "Could not read model catalog"]],
+  ]) {
+    const { json } = await call(service, { language });
+    assert.deepEqual(json.failures.map(failure => failure.message), messages);
+    assert.doesNotMatch(JSON.stringify(json), /fixture details/);
+  }
+  assert.equal(host.listModelCalls.length, 2);
+});
+
 /* ------------------------------------------------------------------ */
 /* Degraded hosts                                                      */
 /* ------------------------------------------------------------------ */
@@ -380,6 +412,22 @@ test("all in-flight model picker requests converge on a single renewed catalog a
   pending.resolve([{ id: "retired-model" }]);
   for (const { json } of await Promise.all([first, joined, getCatalog(service)])) {
     assert.deepEqual(json.models.map(row => row.id), ["new-model"]);
+  }
+  assert.equal(reads, 2);
+});
+
+test("a provider that synchronously publishes a new catalog during lookup cannot repopulate the invalidated cache", async t => {
+  let reads = 0;
+  const host = makeHost({ providers: [{ id: "fixture" }], models: { fixture: () => {
+    if (++reads === 1) {
+      host.onHandlers.find(entry => entry.event === "llm/models-updated").handler("fixture");
+      return [{ id: "old" }];
+    }
+    return [{ id: "current" }];
+  } } });
+  const { service } = await setup(t, { host });
+  for (const { json } of [await getCatalog(service), await getCatalog(service)]) {
+    assert.deepEqual(json.models.map(model => model.id), ["current"]);
   }
   assert.equal(reads, 2);
 });

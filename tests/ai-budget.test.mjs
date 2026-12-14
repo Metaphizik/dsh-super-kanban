@@ -915,6 +915,27 @@ test("task.analyze counts an ignore verdict as a consumed AI call", async (t) =>
   assert.equal(state.usage.calls, 1);
 });
 
+test("a stale or local-only recipient cannot redirect a review or a draft and consumes no budget", async t => {
+  const host = makeHost({ scripts: [ignoreScript()] });
+  const { service } = await setup(t, { sessionIds: ["sess-01"], host });
+  const card = (await command(service, "task.create", { title: "Review", sessionId: "sess-01" })).json.data;
+  const route = { provider: "deepseek-account", model: "deepseek-flash" };
+  for (const op of ["task.polishPrompt", "task.analyze"]) {
+    for (const expectedRoute of [null, {}, { ...route, provider: "previous" }, { ...route, model: "previous" }]) {
+      const result = await command(service, op, { id: card.id, prompt: "Keep local", expectedRoute });
+      assert.equal(result.status, 409);
+      assert.equal(result.json.error, "route-changed");
+    }
+  }
+  assert.equal(host.streams.length, 0);
+  const state = await getState(service);
+  assert.equal(state.usage.calls, 0);
+  assert.equal(state.tasks[0].updatedAt, card.updatedAt);
+  const retry = await command(service, "task.analyze", { id: card.id, expectedRoute: route });
+  assert.equal(retry.status, 200);
+  assert.equal(host.streams.length, 1);
+});
+
 test("task.analyze uses the resolved route and returns provider/model", async (t) => {
   const host = makeHost({
     scripts: [okScript(TASK_PAYLOAD("修复登录流程"))],
@@ -1020,9 +1041,20 @@ test("failed scans and explicit calls share the daily budget across reload and b
 test("the scan deadline releases a hung model request and applies the local verdict", async (t) => {
   const stuck = deferredScript(okScript());
   const host = makeHost({ scripts: [stuck.script] });
-  const { service } = await setup(t, { sessionIds: ["sess-01"], host, serviceOptions: { aiScanMaxMs: 35 } });
+  // The deadline includes digest preparation in another worker. Ensure this
+  // test reaches the held provider before expiring the actual phase timer.
+  const { service } = await setup(t, { sessionIds: ["sess-01"], host, serviceOptions: { aiScanMaxMs: 5000 } });
   t.after(() => stuck.resolve());
-  const state = await runScan(service);
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  assert.equal((await command(service, "scan.start", { mode: "full" })).status, 200);
+  const until = Date.now() + 5000;
+  while (!host.streams.length) {
+    if (Date.now() > until) assert.fail("model request did not start");
+    await new Promise(setImmediate);
+  }
+  t.mock.timers.tick(5000);
+  t.mock.timers.reset();
+  const state = await waitForScan(service);
   assert.equal(state.scan.aiDeferredReason, "time");
   assert.equal(state.scan.aiBudgetUsed, 1);
   assert.equal(state.scan.aiCalls, 0);
@@ -1763,6 +1795,7 @@ test("single-turn substantive work is eligible with consent and budget, not smal
     ["injected", "<system-reminder>" + longRequest + "</system-reminder>", longAnswer],
     ["tool-output", "看看日期", "星期五", ["one"]],
     ["duplicate-tools", "检查例子", "已检查", ["same", "same", "same"]],
+    ["reused-tools", "检查例子", "已检查", ["read", "edit", "read"]],
     ["delegated", "[dsh-mnemon:delegated review]\n" + longRequest, longAnswer],
   ];
   const host = makeHost({ scripts: Array.from({ length: 3 }, () => okScript()) });
@@ -1889,4 +1922,38 @@ test("a restored board does not regenerate a locally deleted automatic source un
   assert.deepEqual(snapshot().state.suppressedSessions, []);
   assert.equal((await runScan(service)).tasks[0]?.id, card.id, "explicitly restoring the card still works");
   assert.equal(host.streams.length, 0);
+});
+
+test("a planning-only conversation consumes no model allowance or card until work is requested", async t => {
+  const id = "design-discussion";
+  const host = makeHost({ scripts: [okScript()] });
+  const { home, service } = await setup(t, { sessionIds: [id], host });
+  const file = path.join(home, "sessions", "escaped-demo", id, SESSION_FILE_NAME);
+  let seq = 0;
+  const frame = (type, data) => zlib.zstdCompressSync(Buffer.from(JSON.stringify(event(type, ++seq, T0 + seq, data)) + "\n"));
+  writeFileDeep(file, Buffer.concat([
+    frame("session", { id, cwd: path.join(home, "workspace-0"), createdAt: T0 }),
+    frame("user/message", { content: "先讨论登录方案，不要改代码。" }),
+    frame("turn/start", {}), frame("assistant/message", { message: { content: "有两种可选方案。" } }),
+    frame("turn/end", { reason: { kind: "completed" } }),
+    frame("user/message", { content: "只聊一下迁移成本。" }), frame("turn/start", {}),
+    frame("todo/write", { todos: [{ content: "Discuss", status: "completed" }] }),
+    frame("turn/end", { reason: { kind: "completed" } }),
+  ]));
+  for (const mode of ["full", "incremental"]) {
+    const board = await runScan(service, mode);
+    assert.equal(board.tasks.length, 0);
+    assert.equal(board.scan.aiDue, 0);
+    assert.equal(board.scan.conversationSkipped, 1);
+  }
+  assert.equal(host.streams.length, 0);
+  fs.appendFileSync(file, Buffer.concat([
+    frame("user/message", { content: "按方案一实现登录流程并补测试。" }), frame("turn/start", {}),
+    frame("todo/write", { todos: [{ content: "Implement", status: "completed" }, { content: "Verify", status: "pending" }] }),
+    frame("turn/end", { reason: { kind: "completed" } }),
+  ]));
+  const updated = await runScan(service, "incremental");
+  assert.equal(updated.tasks.length, 1);
+  assert.equal(updated.tasks[0].progress, 50);
+  assert.equal(host.streams.length, 1);
 });

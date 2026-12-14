@@ -448,7 +448,7 @@ function FloatingPanel({ host, prefs, open, sessionStatuses }) {
           h("div", { className: "sk-inline-actions" },
             canPreview
               ? h("button", { type: "button", className: cx("sk-btn", !remaining && "primary"), onClick: async () => {
-                  if (await host.openResource(artifactSession, deliverable.path)) setFloatingOpen(false);
+                  if (await host.openResource(artifactSession, artifactHostPath(deliverable))) setFloatingOpen(false);
                   else setMessage(t("无法预览交付物，请打开来源会话。"));
                 } }, t("查看交付物")) : null,
             sourceVisible && !canPreview ? h("button", { type: "button", className: cx("sk-btn", ready && !remaining && "primary"),
@@ -559,6 +559,7 @@ function FloatingPanel({ host, prefs, open, sessionStatuses }) {
     showPanel && continueSource ? h(ContinueTaskModal, {
       ...continueSource, initialTarget: "session", initialPurpose: continuation.purpose || "verify", initialSessionId: continuation.sessionId,
       ctxProps: { host }, workspaces: data?.workspaces, pushToast: setMessage, feedback: message,
+      expectedRoute: expectedModelRoute(data?.settings, data?.aiRoute), onRefreshRoute: () => reload(true),
       returnFocus: continuationTrigger,
       onClose: () => setContinuation(null), onDone: () => { setFloatingOpen(false); void reload(true); },
     }) : null);
@@ -575,6 +576,6 @@ function FloatingEntry({ host, useSessionStatus }) {
 }
 
 function FloatingWithStatus({ useSessionStatus, ...props }) {
-  const sessionStatuses = useSessionStatus((snapshot) => snapshot);
+  const sessionStatuses = useQuestionUpdates(useSessionStatus((snapshot) => snapshot));
   return h(FloatingPanel, { ...props, sessionStatuses });
 }

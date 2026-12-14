@@ -281,6 +281,13 @@ test("server rejects stale or invalid replay routes before the model receives me
   assert.equal(calls.length, 2);
   assert.deepEqual(calls[0].messages.map(m => m.role), ["user", "assistant", "user"]);
   assert.ok(calls[0].messages.at(-1).content[0].text.includes(wireA.text));
+  // A prepared-only host does not need a second, legacy stream entry point.
+  const stream = llm.stream;
+  delete llm.stream;
+  llm.prepareCall = async config => ({ config, stream });
+  await call({ expectedRoute: wireRoute });
+  assert.equal(calls.length, 3);
+  assert.equal(calls[2].model, wireRoute.model);
 });
 
 test("late native handoff cannot place, copy, or close a newer chat after reset or dismissal", async () => {

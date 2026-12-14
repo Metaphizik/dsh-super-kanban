@@ -1,9 +1,34 @@
 import { t } from "./i18n.mjs";
 import { llmOf } from "./native-llm.mjs";
 
+// Call only at a model dispatch boundary. Legacy clients omit the guard.
+// Explicit null means the UI offered local processing only.
+export function assertExpectedRoute(payload, route) {
+  if (!Object.hasOwn(payload, "expectedRoute")) return;
+  const expected = payload.expectedRoute;
+  if (typeof expected?.provider !== "string" || !expected.provider || expected.provider.length > 100 ||
+      typeof expected.model !== "string" || !expected.model || expected.model.length > 200 ||
+      expected.provider !== route.provider || expected.model !== route.model) {
+    throw Object.assign(new Error(t("模型已变更，未发送。请确认当前模型后再发送。")), { code: "route-changed" });
+  }
+}
+
 /** Adapter error messages can contain URLs, headers or response bodies. */
-function catalogErrorLabel(error) {
-  return error?.code === "timeout" ? t("读取模型目录超时") : t("读取模型目录失败");
+function catalogErrorCode(error) {
+  return error?.code === "timeout" || error?.code === "TIMEOUT" ? "timeout" : "failed";
+}
+
+function catalogErrorLabel(code) {
+  return code === "timeout" ? t("读取模型目录超时") : t("读取模型目录失败");
+}
+
+/** Cache only neutral failure codes. Joined requests can use different locales. */
+function localizedCatalog(data) {
+  if (!data.failures.length) return data;
+  return {
+    ...data,
+    failures: data.failures.map(({ provider, name, code }) => ({ provider, name, message: catalogErrorLabel(code) })),
+  };
 }
 
 /** Reject with `code:"timeout"` after `timeoutMs`; the timer is always cleared. */
@@ -62,13 +87,13 @@ export function createAiRouteController({
   function providerRoutes(llm) {
     try {
       const routes = llm.listProviders();
-      if (!Array.isArray(routes)) return [];
+      if (!Array.isArray(routes)) return null;
       return routes
         .filter((route) => route && typeof route.id === "string" && route.id)
         .map((route) => ({ id: route.id, name: typeof route.name === "string" && route.name ? route.name : route.id }));
     } catch {
       logWarn("[super-kanban] model providers unavailable");
-      return [];
+      return null;
     }
   }
 
@@ -102,7 +127,7 @@ export function createAiRouteController({
     const explicitProvider = typeof settings.aiProvider === "string" ? settings.aiProvider.trim() : "";
     const explicitModel = typeof settings.aiModel === "string" ? settings.aiModel.trim() : "";
     const routes = providerRoutes(llm);
-    const registered = (id) => routes.some((route) => route.id === id);
+    const registered = (id) => routes?.some((route) => route.id === id);
     if (explicitProvider && explicitModel) {
       if (!registered(explicitProvider)) {
         return { ok: false, reason: "provider-unavailable", source: "settings", provider: explicitProvider, model: explicitModel };
@@ -139,11 +164,13 @@ export function createAiRouteController({
       return { catalogAvailable: false, providers: [], models: [], failures: [], fetchedAt };
     }
     const routes = providerRoutes(llm);
+    if (!routes) throw new Error("invalid-provider-catalog");
     const perProvider = await Promise.all(
       routes.map(async (route) => {
         try {
           const models = await withTimeout(llm.listModels(route.id), catalogTimeoutMs, "catalog-timeout");
-          const list = (Array.isArray(models) ? models : [])
+          if (!Array.isArray(models)) throw new Error("invalid-model-catalog");
+          const list = models
             .filter((model) => model && typeof model.id === "string" && model.id)
             .map((model) => ({
               provider: route.id,
@@ -152,9 +179,9 @@ export function createAiRouteController({
             }));
           return { id: route.id, name: route.name, models: list, failure: null };
         } catch (error) {
-          const label = catalogErrorLabel(error);
-          logWarn(`[super-kanban] ${label}`);
-          return { id: route.id, name: route.name, models: [], failure: label };
+          const failure = catalogErrorCode(error);
+          logWarn(`[super-kanban] ${catalogErrorLabel(failure)}`);
+          return { id: route.id, name: route.name, models: [], failure };
         }
       }),
     );
@@ -164,17 +191,18 @@ export function createAiRouteController({
       models: perProvider.flatMap((provider) => provider.models),
       failures: perProvider
         .filter((provider) => provider.failure)
-        .map((provider) => ({ provider: provider.id, name: provider.name, message: provider.failure })),
+        .map((provider) => ({ provider: provider.id, name: provider.name, code: provider.failure })),
       fetchedAt,
     };
   }
 
   async function getAiCatalog(refresh, retry = true) {
     const ttl = refresh ? 2000 : catalogTtlMs;
-    if (aiCatalogCache.data && Date.now() - aiCatalogCache.at < ttl) return aiCatalogCache.data;
+    if (aiCatalogCache.data && Date.now() - aiCatalogCache.at < ttl) return localizedCatalog(aiCatalogCache.data);
     const generation = aiCatalogGeneration;
     const promise = aiCatalogPromise || buildAiCatalog();
-    aiCatalogPromise = promise;
+    // A provider may synchronously announce a change from inside listModels.
+    if (generation === aiCatalogGeneration) aiCatalogPromise = promise;
     try {
       const data = await promise;
       // Every waiter, including joined requests, must validate its generation.
@@ -184,10 +212,10 @@ export function createAiRouteController({
         throw new Error("catalog-invalidated");
       }
       aiCatalogCache = { at: Date.now(), data };
-      return data;
+      return localizedCatalog(data);
     } catch (error) {
       // The endpoint must degrade instead of 500: report it through `failures[]`.
-      const label = catalogErrorLabel(error);
+      const label = catalogErrorLabel(catalogErrorCode(error));
       logWarn(`[super-kanban] ${label}`);
       return {
         catalogAvailable: Boolean(llmService()),

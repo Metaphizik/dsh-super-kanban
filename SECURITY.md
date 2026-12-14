@@ -38,12 +38,13 @@ does not collect telemetry.
 - The board state and session analysis cache are written to
   `$DSH_HOME/storages/super-kanban/` using atomic file writes.
 - DSH session logs are read **read-only** from `$DSH_HOME/sessions/` and the
-  project cache under `$DSH_HOME/storages/`.
+  project cache under `$DSH_HOME/storages/`. The optional SQLite session reader uses read-only connections to schema 3. It does not migrate sessions, restore cold payloads or change session records. SQLite may create shared-memory or WAL sidecar files. The same workspace exclusions and network analysis settings apply to readable sessions in both backends.
 - Opening Projects or a project board checks known project directories for visible sessions in the last seven days. Users can disable automatic detection in either view. Existing off preferences are honored. The check returns tool names and per-tool errors. Saving a connection requires an explicit choice. By default, an owner also chooses which sessions to add. Enabling automatic to-dos for one tool, folder and destination allows new matching sessions to create cards there without another prompt; it does not authorize other connections or destinations. The project activity panel reads titles from enabled saved connections only. Pausing a source stops automatic reads and invalidates activity actions for that source. Activity does not send source data to the model.
 - Recent-directory discovery runs on request for the selected tools and returns directory names, matching tools and activity times. A project preview then reads sessions for the selected absolute directory. SQLite indexes are opened read-only. Claude Code reads bounded head and tail slices of candidate transcripts to verify the first identifiable main-session working directory. Project discovery returns tool matches only. A session preview can additionally extract explicit title metadata. Linking stores the tool, native ID, directory, title, and activity time. Optional background refresh looks up previously linked sessions. These operations make no model requests.
 - When the owner selects a file as task evidence, the browser submits its name, size and modification time. The owner can preview and opt in to saving up to 1,200 characters of UTF-8 text. Board exports include these records and excerpts. Unlinking a session retains saved file records, which the owner can remove individually.
-- Local host logs may contain session ids and error messages for
-  troubleshooting, but never credentials, session digests or board task titles.
+- Plugin diagnostics use operation names, failure categories and recovery filenames.
+  Corrupt JSON, admission failures and provider errors can include private data.
+  Their raw messages are excluded from these logs.
 - Board files and raw session logs are stored locally. Optional AI requests go through the configured DSH provider.
 
 ### Network and credentials
@@ -51,9 +52,9 @@ does not collect telemetry.
 - AI analysis does **not** talk to a model provider directly. The plugin asks
   DSH's native LLM service for the analysis, so provider routing, model
   selection and credentials (DSH account, API key, third-party providers) are
-  all resolved by DSH and its credentials seam. The plugin never reads
-  `~/.dsh/.credentials.yaml`, never receives or stores the token, and never
-  writes credentials into board data, logs or exports.
+  all resolved by DSH. The plugin does not read `~/.dsh/.credentials.yaml`
+  or request the provider token. Secrets included in user content may still
+  appear in local records, backups and exports. Review them before sharing.
 - The board browser calls its own DSH origin (`/super-kanban/api/*`); the plugin does not open a listening port. Whether the DSH web server is reachable off the machine depends on the host configuration. This API still requires an admitted owner. There is no analytics endpoint, no
   update check, no remote configuration fetch and no telemetry.
 - The browser half may only fetch from the same origin; it does not load
@@ -63,8 +64,9 @@ does not collect telemetry.
 
 ### Where model requests go (data recipients)
 
+- Current clients include the displayed provider and model with manual reassessment, draft polishing and Quick chat requests. When the recipient has changed, the server stops before dispatch and leaves the quota untouched. Older clients may omit this check.
 - Analysis sends a system prompt, a **compacted session digest** (≤1.5KB per session) and, only when there is a corresponding card, that card’s short title and status. It does not include neighboring cards or board task IDs. The digest can contain recent messages, todo and error summaries, and file paths.
-- The analysis path masks common credential patterns in excerpts, the bound title and malformed output reused for a correction. Examples include authorization headers, key assignments, common command-line token and password flags, URL passwords and PEM private keys. This is a best-effort filter. Unrecognized secrets and private project information may remain. Keep network analysis off for sensitive work. The filter leaves local source evidence intact and does not cover Quick chat or AI polishing.
+- The analysis path masks common credential patterns in excerpts, the bound title and malformed output reused for a correction. Examples include authorization and cookie headers, key assignments, common command-line token and password flags, signed URL parameters, connection strings and PEM private keys. This is a best-effort filter. Unrecognized secrets and private project information may remain. Keep network analysis off for sensitive work. The filter leaves local source evidence intact and does not cover Quick chat or AI polishing.
 - Handoff generation is local. Choosing **AI 润色** sends the current draft of up to 3,000 characters to the configured model, including any criteria, paths and source references present in the draft.
 - Project and task notes stay in board state and are included in local exports.
 - Quick chat sends its mode instruction and the submitted text (up to 4,000
@@ -104,7 +106,7 @@ does not collect telemetry.
   is also read-only and owner-only. It serves bounded, clipped command and
   working-directory details from an in-memory LRU cache (with read-only session
   log fallback) strictly to power informed in-board approvals; it never persists
-  tool payloads to board storage or exposes credentials.
+  these previews to board storage. Commands and arguments can contain private information. Check the execution host, working directory and full request before approving. Computer Use app decisions are remembered only on explicit selection.
 - The browser half renders task content as text (no HTML injection from session
   data).
 

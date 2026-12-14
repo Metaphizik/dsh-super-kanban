@@ -11,7 +11,7 @@ import zlib from "node:zlib";
 import { EventEmitter } from "node:events";
 
 import { createKanbanService } from "../server/service.mjs";
-import { SESSION_FILE_NAME } from "../server/sessions.mjs";
+import { SESSION_FILE_NAME, sessionFileSignature } from "../server/sessions.mjs";
 import { stableTaskId } from "../server/store.mjs";
 
 const T0 = Date.now() - 3_600_000;
@@ -398,7 +398,7 @@ test("an existing cache that preferred the placeholder is re-parsed and refreshe
       seedTitleHome(home);
       const file = path.join(home, "sessions", "escaped-demo", SESSION_ID, SESSION_FILE_NAME);
       const stat = fs.statSync(file);
-      const sigKey = `${stat.size}:${stat.mtimeMs}`;
+      const sigKey = sessionFileSignature(stat);
       const taskId = stableTaskId(SESSION_ID, 0);
       const now = new Date().toISOString();
       writeFileDeep(
@@ -544,7 +544,7 @@ test("an unchanged file with a cached parseError is not retried on every increme
       const file = path.join(home, "sessions", "escaped-demo", SESSION_ID, SESSION_FILE_NAME);
       fs.writeFileSync(file, "");
       const stat = fs.statSync(file);
-      const sigKey = `${stat.size}:${stat.mtimeMs}`;
+      const sigKey = sessionFileSignature(stat);
       const taskId = stableTaskId(SESSION_ID, 0);
       const now = new Date().toISOString();
       writeFileDeep(

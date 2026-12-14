@@ -45,6 +45,10 @@ export function buildContinuePrompt(task, payload, { metaForSessionId, sessionCo
   lines.push(t("- 标题：{0}", [task.title]));
   lines.push(t("- 目标：{0}", [task.goal?.text || t("未设置（请根据标题与会话判断）")]));
   lines.push(t("- 当前状态：{0}{1}", [STATUS_LABELS[task.status] || task.status, Number.isFinite(task.progress) ? t("（进度 {0}%）", [task.progress]) : ""]));
+  if (task.status !== "done" && task.sessionContext?.verificationPending) {
+    lines.push("- " + t("验证尚未完成，暂不判定任务完成"));
+    if (purpose === "continue") lines.push(instructions.verify);
+  }
   if (task.workspaceTitle) lines.push(t("- 工作区：{0}", [task.workspaceTitle]));
   if (task.updatedAt) lines.push(t("- 看板快照：{0}", [task.updatedAt]));
   if (task.acceptanceCriteria) lines.push("", t("## 验收条件"), task.acceptanceCriteria);

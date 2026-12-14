@@ -19,6 +19,8 @@ export async function verifyResponsiveTaskChoices(page, fixture, lang = "zh") {
     await page.locator('.sk-card[data-task-id="'+cardId+'"] .sk-card-open').click();
     const status=role(drawer,"group",n.status);
     await status.waitFor(); assert.equal(await status.getByRole("button").count(),4);
+    const statusLock=drawer.locator(".sk-status-protection");
+    await statusLock.getByText(en?"Unlocked":"未固定",{exact:true}).waitFor();
     assert.equal(await role(status,"button",n.backlog).getAttribute("aria-pressed"),"true");
     assert.equal(await role(drawer,"combobox",n.status).count(),0);
     const direct=role(footer,"button",n.ask), more=role(footer,"button",n.more);
@@ -51,6 +53,8 @@ export async function verifyResponsiveTaskChoices(page, fixture, lang = "zh") {
     assert.deepEqual(response.request().postDataJSON().payload,{id:cardId,patch:{status:"done"},lockFields:["status"],expectedUpdatedAt:revision});
     await status.locator('button[aria-pressed="true"]:not(:disabled)').filter({hasText:n.done}).waitFor();
     assert.equal(fixture.readState().tasks.find(t=>t.id===cardId).status,"done");
+    await statusLock.getByText(en?"Status locked":"状态已固定",{exact:true}).waitFor();
+    await role(statusLock,"button",en?"Unlock status":"取消固定").waitFor();
     assert.deepEqual(writes.map(w=>w.op),["task.update"],"a manual move to Done must not also accept this card");
     await direct.focus(); await width(320); await more.locator(":scope:focus").waitFor();
     await role(drawer,"button",n.close).click(); await width(1320);
