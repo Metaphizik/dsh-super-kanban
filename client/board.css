@@ -243,8 +243,6 @@
 .sk-subtask-del:hover{color:var(--sk-red);background:var(--sk-hover)}
 .sk-subtask-add{display:flex;gap:6px;align-items:center;margin-top:3px}
 .sk-subtask-add .sk-input{height:30px;font-size:11.5px}
-.sk-live-dot{width:5px;height:5px;border-radius:50%;background:var(--sk-green);flex:none;box-shadow:0 0 0 2px color-mix(in srgb,var(--sk-green) 16%,transparent)}
-.sk-live-dot.off{background:var(--sk-ink-4);box-shadow:none}
 .sk-artifacts{display:flex;flex-direction:column;gap:4px}
 .sk-artifact{display:flex;align-items:center;gap:8px;width:100%;padding:6px 7px;border-radius:7px;border:1px solid var(--sk-line-soft);background:var(--sk-surface);color:var(--sk-ink-2);font:inherit;font-size:11px;text-align:left;cursor:pointer;min-width:0}
 .sk-artifact:hover{background:var(--sk-hover);border-color:var(--sk-line)}
@@ -437,8 +435,6 @@
 .sk-subtask-add{display:flex;gap:6px;align-items:center;margin-top:2px}
 .sk-subtask-add .sk-input{height:32px;font-size:12px;border-radius:8px}
 .sk-session-line{display:flex;align-items:center;gap:8px;min-width:0;font-size:13px;color:var(--sk-ink)}
-.sk-session-line .sk-live-dot{width:6px;height:6px;border-radius:50%;background:var(--sk-green);opacity:.6;flex:none}
-.sk-session-line .sk-live-dot.off{background:color-mix(in srgb,var(--sk-ink) 35%,transparent);opacity:1}
 .sk-session-line .sk-session-title{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1}
 .sk-session-meta{display:flex;gap:10px;flex-wrap:wrap;font-size:11px;color:color-mix(in srgb,var(--sk-ink) 45%,transparent);margin-top:2px}
 .sk-artifacts{display:flex;flex-direction:column;gap:0}
@@ -798,6 +794,8 @@ button.sk-task-row-main{cursor:pointer}
 .sk-management-card p{color:var(--sk-ink-3);font-size:12px;margin:6px 0 10px}
 .sk-management-row{display:flex;gap:8px;align-items:center;border-top:1px solid var(--sk-line);padding:6px 0;min-width:0;font-size:12px}
 .sk-management-row>span:first-child{flex:1;overflow-wrap:anywhere}
+.sk-management-session{display:inline-flex;align-items:flex-start;gap:6px;min-width:0}
+.sk-management-session>.sk-session-badge{margin-top:1px}
 .sk-relation-editor{display:grid;gap:8px;margin-top:5px}
 .sk-relation-editor .sk-select,.sk-relation-editor .sk-input{max-width:100%;min-width:0}
 .sk-relation-editor .sk-management-row{flex-wrap:wrap}
@@ -816,10 +814,25 @@ button.sk-task-row-main{cursor:pointer}
 .sk-slimbar>.sk-ws-picker .sk-ws-select{field-sizing:content;border-color:var(--sk-line)}
 .sk-run-label{display:inline-flex;align-items:center;gap:5px;color:var(--sk-ink-2);font-size:11px;white-space:nowrap}
 .sk-run-label::before{content:"";width:6px;height:6px;flex:none;border-radius:50%;background:var(--sk-green)}
-.sk-run-label:not(.is-estimated)::before,.sk-session-line .sk-live-dot.is-live{animation:skPulse 1.8s ease-in-out infinite}
+.sk-run-label:not(.is-estimated)::before{animation:skPulse 1.8s ease-in-out infinite}
 .sk-run-label.is-estimated::before{background:var(--sk-ink-4)}
+.sk-session-badge{display:inline-flex;align-items:center;gap:3px;flex:none;line-height:1;vertical-align:middle;color:var(--sk-ink-4)}
+.sk-session-badge-icon{display:block;flex:none}
+.sk-session-badge-halo{opacity:.24}
+.sk-session-badge-count{font-size:10px;font-weight:600;line-height:1;font-variant-numeric:tabular-nums}
+.sk-session-badge-text{font-size:11px;line-height:1.2;color:var(--sk-ink-2);white-space:nowrap}
+.sk-session-badge.is-pending{color:var(--sk-amber)}
+.sk-session-badge.is-running{color:var(--sk-green)}
+.sk-session-badge.is-running .sk-session-badge-icon{animation:skPulse 1.8s ease-in-out infinite}
+.sk-session-badge.is-estimated{color:var(--sk-ink-4)}
+.sk-session-badge.is-error{color:var(--sk-red)}
+.sk-session-badge.is-interrupted{color:var(--sk-amber)}
+.sk-session-badge.is-archived,.sk-session-badge.is-idle{color:var(--sk-ink-4);opacity:.72}
+.sk-card-v3-head .sk-session-badge{margin-top:2px}
+.sk-float-row-head .sk-session-badge{margin-inline-start:auto;align-self:flex-start;margin-top:2px}
+.sk-task-row-meta>.sk-session-badge{margin-inline-end:8px;vertical-align:-2px}
+.sk-page.is-side.sk-tier-narrow .sk-card-v3-head .sk-session-badge{margin-top:1px}
 .sk-card-planning,.sk-task-plan-line{display:flex;align-items:center;flex-wrap:wrap;gap:5px 10px;color:var(--sk-ink-2);font-size:11px}
-.sk-task-row-meta>.sk-run-label{margin-inline-end:8px}
 .sk-planning-fields{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
 .sk-planning-fields :is(input,select){width:100%;min-width:0}
 .sk-new-planning{border-top:1px solid var(--sk-line);padding-top:8px}
@@ -1322,7 +1335,7 @@ button.sk-pin-open::after{content:"";position:absolute;inset:0}
 .sk-float-approvals{display:grid;gap:8px;padding:6px 0 8px;border-bottom:1px solid var(--sk-line)}
 .sk-float-approvals-head{font-size:11px;font-weight:600;color:var(--sk-ink-3)}
 @media (prefers-reduced-motion:reduce){
-  .sk-run-label::before,.sk-session-line .sk-live-dot.is-live{animation:none!important}
+  .sk-run-label::before,.sk-session-badge.is-running .sk-session-badge-icon{animation:none!important}
 }
 /* ---------- v0.12：导航统一、标签式选择、首屏瘦身与原位微交互 ---------- */
 .sk-pills{display:inline-flex;align-items:center;flex-wrap:wrap;gap:4px;min-width:0;max-width:100%}
@@ -1457,6 +1470,8 @@ button.sk-pin-open::after{content:"";position:absolute;inset:0}
   .sk-btn,.sk-chip,.sk-pill,.sk-card,.sk-modal,.sk-drawer,.sk-menu,.sk-filter-popover{border:1px solid CanvasText}
   .sk-btn.primary,.sk-btn-primary-v3,.sk-chip.on,.sk-pill.is-on{background:Highlight;color:HighlightText;border-color:Highlight}
   .sk-dot,.sk-approval-dot,.sk-float-live{forced-color-adjust:none}
+  .sk-session-badge{color:CanvasText;--sk-session-badge-cut:Canvas;opacity:1}
+  .sk-session-badge-halo{opacity:.35}
 }
 
 /* ======================= v0.13：DSH-native 质感与动态体验打磨 ======================= */

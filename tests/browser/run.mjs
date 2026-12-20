@@ -93,6 +93,7 @@ import { verifyTaskSelectionIdentity } from "./r47-task-identity.mjs";
 import { verifyAnchoredMenu, verifyToolFilterIntent } from "./r46-board-intent.mjs";
 import { verifyDraftDestinations } from "./r45-draft-destinations.mjs";
 import { verifyToolbarReach, verifySessionHeaderHint } from "./r33-toolbar.mjs";
+import { verifySessionStateBadges } from "./session-state-badge.mjs";
 
 const { chromium, webkit } = createRequire(import.meta.url)("playwright");
 const engine = process.env.KANBAN_BROWSER_ENGINE === "webkit" ? webkit : chromium;
@@ -310,4 +311,8 @@ try {
   console.log("Passed bilingual settings clarity, board decisions and actionable details.");
   await run({ empty: true }, verifyFirstUse);
   console.log("Passed bilingual onboarding, failed-load recovery and first task creation.");
+  if (engine === chromium) {
+    await run({ extraTasks: 0 }, (page, _url, fixture) => verifySessionStateBadges(page, fixture));
+    console.log("Passed card/list/drawer session state badges, live archive updates, reduced motion and narrow layout.");
+  }
 } finally { await browser.close(); }

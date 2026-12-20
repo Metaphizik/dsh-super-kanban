@@ -5,6 +5,32 @@ function archiveSessionState(host, id) {
   try { const state = host?.nativeArchiveState?.(id); return ["active", "archived"].includes(state) ? state : "unknown"; }
   catch { return "unknown"; }
 }
+// Subscribe to DSH workspace archive updates while deduplicating unrelated
+// workspace list ticks when the host provides nativeArchiveRevision().
+function useNativeArchiveWatch(host, active = true) {
+  const read = () => {
+    try { return typeof host?.nativeArchiveRevision === "function" ? host.nativeArchiveRevision() : null; }
+    catch { return null; }
+  };
+  const last = React.useRef(read());
+  const [, bump] = React.useState(0);
+  React.useEffect(() => {
+    if (!active || typeof host?.watchNativeArchive !== "function") return;
+    const sync = (force = false) => {
+      const next = read();
+      if (next === null) {
+        if (force) bump((n) => n + 1);
+        return;
+      }
+      if (next !== last.current) {
+        last.current = next;
+        bump((n) => n + 1);
+      }
+    };
+    sync(false);
+    return host.watchNativeArchive(() => sync(true));
+  }, [active, host?.watchNativeArchive, host?.nativeArchiveRevision]);
+}
 function reviewedNativeLink(task, id) {
   return Boolean(id && (task.primarySessionId === id || task.sessions?.some(item => item?.id === id)));
 }

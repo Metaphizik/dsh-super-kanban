@@ -140,14 +140,25 @@ function apply(ctx) {
   const changingArchive = new Set();
   const archiveOutcome = (ok, reason) => ({ ok, reason });
   const validSessionId = id => typeof id === "string" && !!id && id.trim() === id;
-  function nativeArchiveState(id) {
-    if (!lifetime.active || !validSessionId(id)) return "unknown";
+  function nativeArchiveIds() {
+    if (!lifetime.active) return null;
     try {
       const snapshot = ctx.get("workspaces")?.list?.getSnapshot?.();
       const ids = snapshot?.archivedSessionIds;
-      if (snapshot?.phase !== "ready" || snapshot.state !== "idle" || !Array.isArray(ids)) return "unknown";
-      return ids.includes(id) ? "archived" : "active"; // "active" means not archived; not a claim about running work.
-    } catch { return "unknown"; }
+      if (snapshot?.phase !== "ready" || snapshot.state !== "idle" || !Array.isArray(ids)) return null;
+      return ids;
+    } catch { return null; }
+  }
+  function nativeArchiveState(id) {
+    if (!validSessionId(id)) return "unknown";
+    const ids = nativeArchiveIds();
+    if (!ids) return "unknown";
+    return ids.includes(id) ? "archived" : "active"; // "active" means not archived; not a claim about running work.
+  }
+  function nativeArchiveRevision() {
+    const ids = nativeArchiveIds();
+    if (!ids) return "unknown";
+    return "ready:" + (ids.length > 1 ? [...ids].sort().join("\0") : ids.join(""));
   }
   function archiveError(error) {
     // The archive error carries rpcError; rc.5 wraps an unarchive refusal in
@@ -231,6 +242,7 @@ function apply(ctx) {
   }
   const hostApi = {
     nativeArchiveState,
+    nativeArchiveRevision,
     watchNativeArchive(listener) {
       if (typeof listener !== "function" || !lifetime.active) return () => {};
       try {

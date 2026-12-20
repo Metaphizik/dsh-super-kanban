@@ -43,7 +43,7 @@ function harness(globals = {}) {
   const ctx = vm.createContext({
     boundedTodoProgress,
     React, h, t, activeLanguage: () => "zh", VIEW_MODES: { list: "列表", schedule: "日程", hierarchy: "层级" },
-    cx: (...classes) => classes.filter(Boolean).join(" "), Icon: () => null, OptionPills: () => null,
+    cx: (...classes) => classes.filter(Boolean).join(" "), Icon: () => null, OptionPills: () => null, SessionStateBadge: () => null,
     compareTasks: (a, b) => a.id.localeCompare(b.id), localDateKey: () => "2026-12-09",
     taskSchedule: (list) => ({ today: list.filter((item) => item.dueDate), undated: list.filter((item) => !item.dueDate) }),
     statusOf: (item) => item.status, progressOf: (item) => item.progress, isAccepted: task => Boolean(currentAcceptanceReceipt(task)),

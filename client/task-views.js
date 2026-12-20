@@ -164,7 +164,7 @@ function TaskEmptyState({ title, help, onAction, label, children }) {
     onAction && label ? h("button", { className: "sk-btn", type: "button", onClick: onAction }, label) : null);
 }
 
-function TaskCollection({ mode, scopeContext, pageKey = "", listGroup = "flat", onListGroup, tasks, projects = [], signals, unlinkedPending = [], onOpen, onAccept, onContinue, onPreviewArtifact, onSetDueDate, taskActions, openSession, reload, pushToast, emptyText, emptyHelp, onClear, clearLabel, preset = "", onPreset, onOrganizeReview,
+function TaskCollection({ mode, host, scopeContext, pageKey = "", listGroup = "flat", onListGroup, tasks, projects = [], signals, unlinkedPending = [], onOpen, onAccept, onContinue, onPreviewArtifact, onSetDueDate, taskActions, openSession, reload, pushToast, emptyText, emptyHelp, onClear, clearLabel, preset = "", onPreset, onOrganizeReview,
   collection = taskCollectionRows(tasks, mode === "list" ? listGroup : mode, preset, signals, Date.now()) }) {
   const [checked, setChecked] = React.useState([]);
   const [busy, setBusy] = React.useState(false);
@@ -466,7 +466,7 @@ function TaskCollection({ mode, scopeContext, pageKey = "", listGroup = "flat", 
     const signal = signals.get(task.id);
     const pending = mode === "attention" ? task.pendingSessions || [] : [];
     const artifacts = artifactsOf(task), primaryArtifact = primaryArtifactOf(artifacts);
-    const running = taskRunningLabel(task), status = STATUS_META[statusOf(task)].label;
+    const sessionState = sessionLiveState(task, host), status = STATUS_META[statusOf(task)].label;
     const progress = task.status === "done"
       ? (task.completionBasis === "user" ? manualCompletionInfo(task)?.label : taskProgressLabel(task))
       : taskOverviewProgress(task)?.label;
@@ -517,7 +517,7 @@ function TaskCollection({ mode, scopeContext, pageKey = "", listGroup = "flat", 
         h("span", { className: "sk-task-row-title" }, h("span", { className: cx("sk-dot", "is-" + statusOf(task)) }), task.title),
         summary ? h("span", { className: "sk-task-row-summary" }, summary) : null,
         h("span", { className: "sk-task-row-meta" },
-          running ? h("span", { className: cx("sk-run-label", task.sessionContext?.estimated && "is-estimated") }, running) : null,
+          SessionStateBadge({ state: sessionState, showLabel: true }),
           rowMeta.filter(Boolean).join(" · "))),
       allowQuickDate && onSetDueDate && !task.archived && statusOf(task) !== "done" ? h("span", {
         className: "sk-row-due-quick", role: "group", "aria-label": task.title },

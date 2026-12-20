@@ -164,6 +164,60 @@ function Icon({ name, size = 16, style, className }) {
   return render({ size, style, className });
 }
 
+function sessionStateGlyph(kind) {
+  const svgProps = { className: "sk-session-badge-icon", viewBox: "0 0 14 14", width: 14, height: 14, "aria-hidden": "true" };
+  switch (kind) {
+    case "pending":
+      return h("svg", svgProps,
+        h("circle", { cx: 7, cy: 7, r: 5.5, fill: "currentColor" }),
+        h("path", { d: "M7 4.1v3.2", stroke: "var(--sk-session-badge-cut, var(--sk-bg, #fff))", strokeWidth: 1.6, strokeLinecap: "round" }),
+        h("circle", { cx: 7, cy: 9.8, r: 0.85, fill: "var(--sk-session-badge-cut, var(--sk-bg, #fff))" }));
+    case "running":
+      return h("svg", svgProps,
+        h("circle", { className: "sk-session-badge-halo", cx: 7, cy: 7, r: 5.5, fill: "currentColor" }),
+        h("circle", { cx: 7, cy: 7, r: 3.1, fill: "currentColor" }));
+    case "estimated":
+      return h("svg", svgProps,
+        h("circle", { cx: 7, cy: 7, r: 4.5, fill: "none", stroke: "currentColor", strokeWidth: 1.6, strokeDasharray: "2.6 2" }));
+    case "error":
+      return h("svg", svgProps,
+        h("path", { d: "M4.1 4.1 9.9 9.9M9.9 4.1 4.1 9.9", fill: "none", stroke: "currentColor", strokeWidth: 1.9, strokeLinecap: "round" }));
+    case "interrupted":
+      return h("svg", svgProps,
+        h("circle", { cx: 7, cy: 7, r: 5.2, fill: "none", stroke: "currentColor", strokeWidth: 1.4 }),
+        h("path", { d: "M5.6 5v4M8.4 5v4", fill: "none", stroke: "currentColor", strokeWidth: 1.45, strokeLinecap: "round" }));
+    case "archived":
+      return h("svg", svgProps,
+        h("rect", { x: 2, y: 2.5, width: 10, height: 2.5, rx: 0.8, fill: "none", stroke: "currentColor", strokeWidth: 1.3 }),
+        h("path", { d: "M3 5v5.8a1 1 0 0 0 1 1h6a1 1 0 0 0 1-1V5M5.6 7.8h2.8", fill: "none", stroke: "currentColor", strokeWidth: 1.3, strokeLinecap: "round", strokeLinejoin: "round" }));
+    default:
+      return h("svg", svgProps,
+        h("circle", { cx: 7, cy: 7, r: 3.4, fill: "none", stroke: "currentColor", strokeWidth: 1.5 }));
+  }
+}
+
+function SessionStateBadge({ state, showLabel = false, showIdle = false, className = "" }) {
+  if (!state || state.kind === "none" || state.kind === "unknown") return null;
+  if (state.kind === "idle" && !showIdle) return null;
+  const count = (state.kind === "running" || state.kind === "pending") && state.count > 1 && !showLabel
+    ? (state.count > 9 ? "9+" : String(state.count))
+    : "";
+  const tip = state.tooltip || state.label || undefined;
+  return h(
+    "span",
+    {
+      className: cx("sk-session-badge", "is-" + state.kind, showLabel && "has-label", className),
+      "data-session-state": state.kind,
+      title: tip,
+      role: showLabel ? undefined : "img",
+      "aria-label": showLabel ? undefined : (state.label || tip),
+    },
+    sessionStateGlyph(state.kind),
+    count ? h("span", { className: "sk-session-badge-count", "aria-hidden": "true" }, count) : null,
+    showLabel && state.label ? h("span", { className: "sk-session-badge-text" }, state.label) : null,
+  );
+}
+
 /* ================================ styles ============================== */
 
 // Top-layer menus and hints use viewport coordinates; embedded owners may be

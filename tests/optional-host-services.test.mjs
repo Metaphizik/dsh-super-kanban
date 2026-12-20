@@ -135,10 +135,16 @@ test("archive bridge uses only ready native state, the one-argument non-forcing 
   const {host,set,calls}=archiveFixture();let notified=0;
   const stop=host.watchNativeArchive(()=>notified++);
   assert.equal(host.nativeArchiveState("s"),"active");
+  assert.equal(host.nativeArchiveRevision(),"ready:");
   set({phase:"pending"});assert.equal(host.nativeArchiveState("s"),"unknown");
+  assert.equal(host.nativeArchiveRevision(),"unknown");
   assert.equal((await host.changeNativeArchive("s",true)).ok,false);assert.deepEqual(calls,[]);
   set({phase:"ready",state:"error"});assert.equal(host.nativeArchiveState("s"),"unknown");
   set({state:"idle",archivedSessionIds:null});assert.equal(host.nativeArchiveState("s"),"unknown");
+  set({archivedSessionIds:["b","a"]});
+  const revAB = host.nativeArchiveRevision();
+  set({archivedSessionIds:["a","b"]});
+  assert.equal(host.nativeArchiveRevision(), revAB, "reordering archivedSessionIds keeps the same archive revision");
   set({archivedSessionIds:[]});
   assert.equal((await host.changeNativeArchive("s",true)).ok,true);
   assert.equal((await host.changeNativeArchive("s",true)).reason,"unchanged");

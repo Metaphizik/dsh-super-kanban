@@ -234,12 +234,9 @@ function TaskDrawer({ task, missingSource = false, onDraftStatus, onDiscardDraft
     return null;
   });
   const [nativeReview, setNativeReview] = React.useState(null);
-  const nativeTrigger = React.useRef(null), [, refreshNative] = React.useState(0);
+  const nativeTrigger = React.useRef(null);
   React.useEffect(() => { if (initialNativeReview) setNativeReview(initialNativeReview); }, [initialNativeReview]);
-  React.useEffect(() => {
-    if (typeof host.watchNativeArchive !== "function") return;
-    return host.watchNativeArchive(() => refreshNative(n => n + 1));
-  }, [host.watchNativeArchive]);
+  useNativeArchiveWatch(host, true);
 
   const subtasks = optimisticSubtasks || subtasksOf(task);
   const subtaskDone = subtasks.filter((item) => item.done).length;
@@ -672,6 +669,7 @@ function TaskDrawer({ task, missingSource = false, onDraftStatus, onDiscardDraft
     t("删除子任务失败："), subtasks.filter(entry => entry.id !== item.id));
 
   const nativeState = archiveSessionState(host, session.sessionId);
+  const sessionState = sessionLiveState(task, host, { sessionId: session.sessionId });
   const reviewNative = (mode, id) => {
     if (!beforeLeave() || !reviewedNativeLink(task, id)) return;
     nativeTrigger.current = document.activeElement;
@@ -1231,7 +1229,7 @@ function TaskDrawer({ task, missingSource = false, onDraftStatus, onDiscardDraft
             "div",
             { className: "sk-session-line" },
             h(Icon, { name: "chat", size: 14, className: "sk-session-icon" }),
-            h("span", { className: cx("sk-live-dot", !session.isLive && "off", session.isLive && !task.sessionContext?.estimated && "is-live") }),
+            SessionStateBadge({ state: sessionState, showIdle: true }),
             h("span", { className: "sk-session-title", title: session.title }, session.title),
           ),
           h(
@@ -1240,9 +1238,7 @@ function TaskDrawer({ task, missingSource = false, onDraftStatus, onDiscardDraft
             nativeState === "archived" ? h("span", null, t("DSH 会话已归档")) : null,
             task.archived && task.primarySessionId && nativeState !== "archived" ?
               h("button", { type:"button", className:"sk-text", onClick:() => reviewNative("archive", task.primarySessionId) }, t("核对主会话归档")) : null,
-            nativeState === "archived" ? null : h("span", null, pending.find((item) => item.id === session.sessionId)?.label || (session.isLive
-              ? task.sessionContext?.estimated ? t("可能运行中") : t("会话运行中")
-              : session.lastTurnEnd === "error" ? t("会话出错") : session.lastTurnEnd === "interrupted" ? t("会话中断") : t("会话空闲"))),
+            nativeState === "archived" ? null : sessionState.label ? h("span", null, sessionState.label) : null,
             session.turnCount ? h("span", null, t("第 {0} 轮", [session.turnCount])) : null,
             task.sessionContext?.todoCoverage === "partial" ? h("span", null, t("会话待办记录不完整，不能判断整体进度。")) :
               session.todoTotal ? h("span", null, t("待办 {0}/{1}", [session.todoDone, session.todoTotal])) : null,

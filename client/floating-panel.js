@@ -53,6 +53,7 @@ function FloatingPanel({ host, prefs, open, sessionStatuses }) {
   const dialogs = useStore(dialogCountStore);
   const sideBoards = useStore(sideCountStore);
   const [now, setNow] = React.useState(Date.now);
+  useNativeArchiveWatch(host, open);
   React.useEffect(() => {
     const timer = setInterval(() => {
       if (typeof document !== "undefined" && document.hidden) return;
@@ -433,16 +434,18 @@ function FloatingPanel({ host, prefs, open, sessionStatuses }) {
         };
         const at = ready ? acceptanceEvidenceAt({ task, artifact: deliverable }) : 0;
         const status = statusOf(task);
+        const sessionState = sessionLiveState(task, host);
         const running = taskRunningLabel(task);
         const progressLabel = taskProgressLabel(task);
-        const detail = selected === "running" ? [running]
+        const detail = selected === "running" ? [sessionState.label || running]
           : selected === "recent" ? [STATUS_META[status].label, running || signal?.label, progressLabel === t("进度未知") ? "" : progressLabel, relTime(taskActivityAt(task))]
           : [signal?.label, deliverable?.name || signal?.text, at ? relTime(at) : ""];
         return h("article", { key: task.id, className: "sk-float-row" },
           h("div", { className: "sk-float-row-head" },
             h("span", { className: cx("sk-dot", "is-" + status), title: STATUS_META[status].label }),
             h("button", { type: "button", className: "sk-text sk-float-task", title: t("查看任务详情（⌘/Alt + 点击打开主会话）"), onClick: (event) =>
-              mainSession && (event.metaKey || event.altKey) ? openFloatingSource(mainSession, task) : navigate(host.openTask, task.id) }, task.title)),
+              mainSession && (event.metaKey || event.altKey) ? openFloatingSource(mainSession, task) : navigate(host.openTask, task.id) }, task.title),
+            SessionStateBadge({ state: sessionState })),
           h("p", null, [taskScopeLabel(task), ...detail].filter(Boolean).join(" · ")),
           ready && task.acceptanceCriteria ? h("p", { className: "sk-float-criteria", title: task.acceptanceCriteria }, t("验收条件 · "), task.acceptanceCriteria) : null,
           h("div", { className: "sk-inline-actions" },

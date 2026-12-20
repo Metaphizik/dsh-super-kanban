@@ -64,7 +64,7 @@ function loadClient(services, { snapshot, view = "attention", filters, prefs, cl
     "return { apply, useBoardData, command, draftChanges, chatContext, floatingSummary, floatingReview, canAcceptTask, canAcceptReview, subscribeBoardRefresh, normalizePrefs, quickCapturePayload, " +
     "folderGlyph, folderColor, t, STATUS_META, FLOAT_TABS, displayLocale, TimelineView, shortTime, analyzeErrorToast, " +
     "markdownBlocks, renderInline, taskChatReference, ArtifactsView, artifactCatalog, artifactRowsForType, taskTools, timelineEvents, ProjectOverview, projectSnapshot, suggestedSourceScope, TaskCollection, taskCollectionRows, TaskLinks, taskPickerOptions, MaintenanceView, SettingsModal, settingsChanges, scanProgressInfo, createTaskSearch, " +
-    "describePendingInteraction, collectLiveApprovals, settleInteraction, fetchToolCallDetail, PendingInteractionCard, ApprovalModal, ApprovalStrip, TaskCard, TaskDrawer, OptionPills, IdeaPad, NewTaskModal, BoardSkeleton, ContinueTaskModal, localContinuePrompt, ProjectsView, inject:") : source;
+    "describePendingInteraction, collectLiveApprovals, settleInteraction, fetchToolCallDetail, PendingInteractionCard, ApprovalModal, ApprovalStrip, TaskCard, TaskDrawer, OptionPills, IdeaPad, NewTaskModal, BoardSkeleton, ContinueTaskModal, localContinuePrompt, ProjectsView, withSessionStatus, sessionLiveState, SessionStateBadge, inject:") : source;
   vm.runInNewContext(script, context, { filename: "client.js" });
   plugin.apply({
     get: (name) => name === "locale" ? services.locale || { getSnapshot: () => ({ active: "zh" }) } : services[name],
@@ -2927,4 +2927,166 @@ test("the failed attention action opens the failed source, never an unrelated pr
   assert.ok(action); assert.match(action.props.className,/\bprimary\b/);
   action.props.onClick();
   assert.deepEqual(opens,[["failed-source",task]]);
+});
+
+test("sessionLiveState aggregates multi-session priorities, handles external/missing sessions, and stays visible on cards despite urgent signals", () => {
+  const { plugin } = loadClient({}, { inspect: true });
+  const now = Date.now();
+  const host = { nativeArchiveState: (id) => (id === "s-arch" ? "archived" : "active") };
+
+  // 1. None vs external-only (unknown)
+  assert.equal(plugin.sessionLiveState({ id: "manual", title: "Manual" }, host).kind, "none");
+  assert.equal(plugin.sessionLiveState({
+    id: "ext", title: "External",
+    externalRefs: [{ tool: "codex", nativeId: "c1", directory: "/repo" }],
+  }, host).kind, "unknown");
+
+  // 2. Multi-session priority: pending > running > idle
+  const multi = plugin.withSessionStatus({
+    id: "t-multi", title: "Release",
+    primarySessionId: "s-run",
+    sessions: [
+      { id: "s-run", title: "Build session" },
+      { id: "s-wait", title: "Deploy session" },
+      { id: "s-idle", title: "Docs session" },
+    ],
+  }, new Map([
+    ["s-run", { running: true }],
+    ["s-wait", { running: true, pendingInteraction: { kind: "approval" } }],
+    ["s-idle", { running: false }],
+  ]), now);
+  const multiState = plugin.sessionLiveState(multi, host);
+  assert.equal(multiState.kind, "pending");
+  assert.equal(multiState.count, 1);
+  assert.match(multiState.tooltip, /Build session/);
+  assert.match(multiState.tooltip, /Deploy session/);
+
+  // 3. Running count & 9+ badge cap
+  const manyRunning = plugin.withSessionStatus({
+    id: "t-many", title: "Fan-out",
+    primarySessionId: "r0",
+    sessions: Array.from({ length: 11 }, (_, i) => ({ id: `r${i}`, title: `Worker ${i}` })),
+  }, new Map(Array.from({ length: 11 }, (_, i) => [`r${i}`, { running: true }])), now);
+  const manyState = plugin.sessionLiveState(manyRunning, host);
+  assert.equal(manyState.kind, "running");
+  assert.equal(manyState.count, 11);
+  const manyBadge = plugin.SessionStateBadge({ state: manyState });
+  const countNode = [...elements(manyBadge)].find((n) => n.props?.className === "sk-session-badge-count");
+  assert.equal(renderedText(countNode), "9+");
+
+  // 4. Fallback estimated state without live host channel
+  const estimatedTask = plugin.withSessionStatus({
+    id: "t-est", title: "Legacy host",
+    primarySessionId: "s-est",
+    sessionContext: { sessionId: "s-est", title: "Legacy", isLive: true, lastActivityAt: now - 60_000 },
+  }, null, now);
+  const estState = plugin.sessionLiveState(estimatedTask, host);
+  assert.equal(estState.kind, "estimated");
+  assert.match(estState.tooltip, /推测/);
+
+  // 5. Turn end error / interrupted / archived / idle
+  assert.equal(plugin.sessionLiveState({
+    id: "t-err", primarySessionId: "s-e", sessionContext: { sessionId: "s-e", lastTurnEnd: "error" },
+  }, host).kind, "error");
+  assert.equal(plugin.sessionLiveState({
+    id: "t-int", primarySessionId: "s-i", sessionContext: { sessionId: "s-i", lastTurnEnd: "interrupted" },
+  }, host).kind, "interrupted");
+  assert.equal(plugin.sessionLiveState({
+    id: "t-aborted", primarySessionId: "s-ab", sessionContext: { sessionId: "s-ab", lastTurnEnd: "aborted" },
+  }, host).kind, "interrupted");
+  assert.equal(plugin.sessionLiveState({
+    id: "t-arch", primarySessionId: "s-arch", sessions: [{ id: "s-arch", title: "Old" }],
+  }, host).kind, "archived");
+  // An archived session supersedes its historical lastTurnEnd error or stale estimate
+  assert.equal(plugin.sessionLiveState({
+    id: "t-arch-err", primarySessionId: "s-arch",
+    sessions: [{ id: "s-arch", title: "Old failed" }],
+    sessionContext: { sessionId: "s-arch", lastTurnEnd: "error", isLive: true, estimated: true },
+  }, host).kind, "archived");
+  // Supporting archived session does not mark an active idle primary session as archived
+  assert.equal(plugin.sessionLiveState({
+    id: "t-mix", primarySessionId: "s-active",
+    sessions: [{ id: "s-active", title: "Main" }, { id: "s-arch", title: "Archived Ref" }],
+  }, host).kind, "idle");
+  // Pending multi-session orders approval ahead of question in tooltip
+  const multiPending = plugin.withSessionStatus({
+    id: "t-mpend", title: "Multi wait",
+    primarySessionId: "s-q",
+    sessions: [{ id: "s-q", title: "Ask session" }, { id: "s-a", title: "Approve session" }],
+  }, new Map([
+    ["s-q", { running: true, pendingInteraction: { kind: "question" } }],
+    ["s-a", { running: true, pendingInteraction: { kind: "approval" } }],
+  ]), now);
+  const multiPendingState = plugin.sessionLiveState(multiPending, host);
+  assert.equal(multiPendingState.kind, "pending");
+  assert.equal(multiPendingState.count, 2);
+  assert.ok(multiPendingState.tooltip.indexOf("Approve session") < multiPendingState.tooltip.indexOf("Ask session"));
+  const completedIdle = plugin.sessionLiveState({
+    id: "t-done-turn", primarySessionId: "s-ok",
+    sessionContext: { sessionId: "s-ok", title: "Main", lastTurnEnd: "completed" },
+  }, host);
+  assert.equal(completedIdle.kind, "idle");
+  assert.match(completedIdle.tooltip, /上一轮已完成/);
+  assert.equal(plugin.SessionStateBadge({ state: completedIdle }), null, "idle badge is hidden by default on cards");
+  assert.ok(plugin.SessionStateBadge({ state: completedIdle, showIdle: true }), "idle badge renders when showIdle is set");
+
+  // 6. Card keeps running badge in header even when write-overlap or dependency urgent signal occupies focus area
+  const runningWithOverlap = plugin.withSessionStatus({
+    id: "t-overlap", title: "Parallel refactor", status: "in_progress",
+    primarySessionId: "s-live", sessions: [{ id: "s-live", title: "Refactor" }],
+    writeOverlap: { path: "src/app.js", sessions: [] },
+  }, new Map([["s-live", { running: true }]]), now);
+  const card = plugin.TaskCard({
+    task: runningWithOverlap, host,
+    signal: { label: "可能同时修改", text: "src/app.js", rank: 1 },
+    onOpen: () => {}, onApprove: () => {}, onAccept: () => {},
+    taskActions: { handlers: () => ({}), button: () => null },
+    onDragStart: () => {}, onDragEnd: () => {}, dragging: false,
+  });
+  const cardTree = [...elements(card)];
+  const head = cardTree.find((n) => n.props?.className === "sk-card-v3-head");
+  const badgeInHead = [...elements(head)].find((n) => n.props?.["data-session-state"] === "running");
+  assert.ok(badgeInHead, "running session badge stays in card header");
+  assert.equal(badgeInHead.props["aria-label"], "会话运行中");
+  assert.match(badgeInHead.props.title, /Refactor/);
+  assert.ok(!cardTree.some((n) => String(n.props?.className || "").includes("sk-run-label")), "planning area does not duplicate sk-run-label");
+
+  // 7. Drawer inspects the primary session specifically even when a secondary session is running
+  const archivedPrimaryRunningSecondary = plugin.withSessionStatus({
+    id: "t-dr-arch", title: "Archived primary with live helper", status: "in_progress",
+    primarySessionId: "s-arch",
+    sessions: [{ id: "s-arch", title: "Old primary" }, { id: "s-helper", title: "Live helper" }],
+  }, new Map([["s-helper", { running: true }]]), now);
+  assert.equal(plugin.sessionLiveState(archivedPrimaryRunningSecondary, host).kind, "running");
+  assert.equal(plugin.sessionLiveState(archivedPrimaryRunningSecondary, host, { sessionId: "s-arch" }).kind, "archived");
+  const drawerArchived = plugin.TaskDrawer({
+    task: archivedPrimaryRunningSecondary,
+    tasks: [], workspaces: [], projects: [],
+    onOpenTask: () => {}, ctxProps: { host }, settings: {}, desktopFiles: false,
+    onClose: () => {}, onChanged: async () => {}, onAskChat: () => {}, pushToast: () => {},
+  });
+  assert.match(renderedText(drawerArchived), /DSH 会话已归档/);
+  const drawerBadge = [...elements(drawerArchived)].find((n) => n.props?.["data-session-state"] === "archived");
+  assert.ok(drawerBadge);
+
+  // 8. All 7 visible session states render distinct SVG geometries (shape-distinguishable without color)
+  const shapes = new Set(["pending", "running", "estimated", "error", "interrupted", "archived", "idle"].map((kind) => {
+    const badge = plugin.SessionStateBadge({ state: { kind, label: kind, tooltip: kind, count: 1, sessions: [] }, showIdle: true });
+    const svg = [...elements(badge)].find((n) => n.type === "svg");
+    return JSON.stringify(svg.children);
+  }));
+  assert.equal(shapes.size, 7, "every session state has a distinct SVG shape for colorblind and forced-colors readability");
+
+  // 9. English localization covers all new session state strings
+  const { plugin: enPlugin } = loadClient({ locale: { getSnapshot: () => ({ active: "en" }) } }, { inspect: true });
+  assert.equal(enPlugin.sessionLiveState({ id: "en-e", primarySessionId: "s1", sessionContext: { sessionId: "s1", lastTurnEnd: "error" } }, host).label, "Last turn failed");
+  assert.equal(enPlugin.sessionLiveState({ id: "en-i", primarySessionId: "s1", sessionContext: { sessionId: "s1", lastTurnEnd: "interrupted" } }, host).label, "Last turn interrupted");
+  assert.equal(enPlugin.sessionLiveState({ id: "en-a", primarySessionId: "s-arch", sessions: [{ id: "s-arch", title: "Old" }] }, host).label, "Session archived");
+  assert.match(enPlugin.sessionLiveState({ id: "en-ok", primarySessionId: "s1", sessionContext: { sessionId: "s1", lastTurnEnd: "completed" } }, host).tooltip, /last turn completed/i);
+  assert.match(enPlugin.sessionLiveState({ id: "en-est", primarySessionId: "s1", sessionContext: { sessionId: "s1", isLive: true, estimated: true } }, host).tooltip, /estimated/i);
+
+  // 10. CSS guards reduced-motion and forced-colors for session state badges and removes dead live-dot rules
+  assert.match(source, /\.sk-session-badge\.is-running \.sk-session-badge-icon\{animation:none!important\}/);
+  assert.match(source, /\.sk-session-badge\{color:CanvasText;--sk-session-badge-cut:Canvas;opacity:1\}/);
+  assert.doesNotMatch(source, /\.sk-live-dot/);
 });

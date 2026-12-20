@@ -34,7 +34,7 @@ function mount(component, globals = {}) {
   };
   const ctx = vm.createContext({
     boundedTodoProgress,
-    h, React, t, activeLanguage: () => "zh", cx: (...items) => items.filter(Boolean).join(" "), Icon: "icon",
+    h, React, t, activeLanguage: () => "zh", cx: (...items) => items.filter(Boolean).join(" "), Icon: "icon", SessionStateBadge: () => null,
     VIEW_MODES: { attention: "待处理" }, STATUS_META: { backlog: { label: "待办" } },
     compareTasks: (a, b) => a.id.localeCompare(b.id), localDateKey: () => "2026-12-09",
     statusOf: (task) => task.status, goalInfoOf: () => null, artifactsOf: () => [],

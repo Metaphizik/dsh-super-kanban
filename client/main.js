@@ -1071,7 +1071,9 @@ window.__ModuleLoader__.load({
       };
       return h(React.Fragment, null,
         (task.sessions || []).map((entry) => h("div", { className: "sk-management-row", key: entry.id },
-          h("span", null, entry.title || entry.id, entry.id === task.primarySessionId ? t(" · 主会话") : "", entry.continuedAt ? t(" · 续做") : ""),
+          h("span", { className: "sk-management-session" },
+            SessionStateBadge({ state: sessionLiveState(task, host, { sessionId: entry.id }), showIdle: true }),
+            h("span", null, entry.title || entry.id, entry.id === task.primarySessionId ? t(" · 主会话") : "", entry.continuedAt ? t(" · 续做") : "")),
           archiveSessionState(host, entry.id) === "archived" && reviewArchivedSession ?
             h("span", { className:"sk-inline-actions" }, h("small", null, t("DSH 会话已归档")),
               h("button", { className:"sk-btn", type:"button", onClick:() => reviewArchivedSession("restore", entry.id) }, t("恢复并打开 DSH 会话"))) :

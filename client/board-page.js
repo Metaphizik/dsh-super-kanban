@@ -254,6 +254,7 @@ function BoardPage(props) {
   // DSH keeps a collapsed side tab mounted. Keep its local UI, not its background work.
   const surfaceActive = surface !== "side" || ctxProps.visible !== false;
   const host = ctxProps.host || {};
+  useNativeArchiveWatch(host, surfaceActive);
   const prefs = useUiPrefs();
   const rootRef = React.useRef(null);
   const observerRef = React.useRef(null);
@@ -1751,7 +1752,7 @@ function BoardPage(props) {
         ? h(ArtifactsView, { catalog, visible: artifactRows, fileType: artifactType, setFileType: setArtifactType, pageKey,
             emptyAction: hasTaskFilters || hiddenByTime ? emptyAction : null, host, desktopFiles, pushToast, onOpen: (id) => openTaskDrawer(id, false) })
         : mode !== "board"
-          ? h(TaskCollection, { key: mode, mode, scopeContext: filters, pageKey, listGroup, onListGroup: setListGroup, tasks: visible, collection, projects, signals, unlinkedPending: scopedUnlinkedPending,
+          ? h(TaskCollection, { key: mode, mode, host, scopeContext: filters, pageKey, listGroup, onListGroup: setListGroup, tasks: visible, collection, projects, signals, unlinkedPending: scopedUnlinkedPending,
               onOpen: (id, section) => openTaskDrawer(id, false, null, section), onAccept: acceptTaskQuick, onContinue: (task, purpose) => beginContinuation(task, purpose), onPreviewArtifact: previewTaskArtifact, onSetDueDate: setTaskDueDate,
               taskActions, openSession: openAttentionSession, reload, pushToast,
               preset: mode === "list" ? listPreset : "", onPreset: setListPreset,
@@ -1797,7 +1798,7 @@ function BoardPage(props) {
                 ? h("button", { type: "button", className: "sk-text sk-start-projects", onClick: () => setMode("projects") }, t("从项目连接本地工具")) : null))
         : isNarrow
           ? h(NarrowBoard, {
-              status: sideStatus, scopeContext: filters, columnDrafts, draftScope: columnDraftKey(sideStatus),
+              host, status: sideStatus, scopeContext: filters, columnDrafts, draftScope: columnDraftKey(sideStatus),
               setStatus: setSideStatus,
               byStatus,
               signals,
@@ -1817,7 +1818,7 @@ function BoardPage(props) {
               { className: cx("sk-board-v3", doneCollapsed && "is-done-collapsed"), style: boardColTemplate ? { "--sk-col-tpl": boardColTemplate } : undefined },
               STATUS_ORDER.map((status) =>
                 h(Column, {
-                  key: columnDraftKey(status), scopeContext: filters, draftScope: columnDraftKey(status), columnDrafts,
+                  key: columnDraftKey(status), host, scopeContext: filters, draftScope: columnDraftKey(status), columnDrafts,
                   status,
                   tasks: byStatus[status] || [],
                   signals,
