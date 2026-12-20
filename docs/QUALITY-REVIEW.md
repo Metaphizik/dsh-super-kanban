@@ -6,7 +6,7 @@
 
 - Node 24.14.1 完成 `npm run check`，通过 1,115 项测试，无跳过。这里验证的是插件本身，独立 DSH CLI 的运行时要求见[版本对照](INSTALL.md)。
 - 用 macOS 桌面包 0.3.0-rc.4 自带的 Node 24.22.3 启动隔离 Web profile，以源码链接加载 0.12.8 插件：旧 `engines.dsh` 下宿主明确跳过 bundle；纳入 `0.3.0-rc.3` 与 `0.3.0-rc.4` 后插件加载、侧栏入口、读取看板、扫描三条真实会话日志、新建任务和打开详情均成功。本机 Chrome 通道打开该宿主界面，没有页面错误、控制台错误或失败请求。
-- 看板内审批的倒计时与 hold 由 `tests/client.test.mjs` 的宿主契约测试覆盖。`npm pack --dry-run --ignore-scripts --json | node scripts/check-package.mjs` 通过，打包清单与上一版一致。
+- 本机 Chrome 通道（`KANBAN_CHROMIUM_CHANNEL=chrome`）通过 56 组浏览器工作流，覆盖中英文审批、窗口布局、任务操作、备份恢复与设置。看板内审批的倒计时与 hold 另由 `tests/client.test.mjs` 的宿主契约测试覆盖。`npm pack --dry-run --ignore-scripts --json | node scripts/check-package.mjs` 通过，打包清单与上一版一致。
 
 ## 从用户操作复查
 
@@ -46,7 +46,7 @@ node scripts/bench-single-card.mjs
 
 ## 适用范围
 
-- 用 [DSH 0.3.0-rc.4](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.3.0-rc.4) 的 macOS 桌面包和内置 Node 24.22.3 启动隔离 Web profile，以源码链接加载 0.12.8 插件，验证插件加载、侧栏入口、看板读取、会话日志扫描、新建任务和打开详情。独立浏览器套件使用 Chrome 与合成宿主；本轮未重跑完整的 Chromium 工作流，只重跑了 Node 侧检查与真实宿主实测。
+- 用 [DSH 0.3.0-rc.4](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.3.0-rc.4) 的 macOS 桌面包和内置 Node 24.22.3 启动隔离 Web profile，以源码链接加载 0.12.8 插件，验证插件加载、侧栏入口、看板读取、会话日志扫描、新建任务和打开详情。本轮重新运行了 Node 侧检查、Chrome 通道的完整浏览器工作流与真实宿主实测；独立浏览器套件使用 Chrome 与合成宿主。
 - 本轮兼容改动只涉及宿主范围、版本与文档，以及看板内审批的超时倒计时。扫描、研判、状态保护、数据恢复等逻辑未改动，沿用 0.12.7 的回归覆盖与验收记录。
 - 原生模型运行时经离线适配器覆盖格式错误后的纠正请求；审批、Windows 标题栏布局和桌面文件接口使用模拟测试。未使用真实服务商账号、用户个人历史库或 Windows 实机。
 - 合成会话覆盖明确表达和常见反例。隐含要求、含糊的完成说明和多项检查混在一起的回复仍可能被误读。未测量真实用户的误判率。[人工修正步骤](WORKFLOWS.md#判断不准时怎么修正)
