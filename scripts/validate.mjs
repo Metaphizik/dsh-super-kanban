@@ -196,7 +196,7 @@ export function dshReleaseRangeProblem(pkg) {
   // This is our tested host line, not a replacement for the SemVer parser.
   // A decision to support a new DSH minor should update this policy and its host tests together.
   const ceiling = "<0.3.0-0";
-  const verified = ["0.3.0-rc.1", "0.3.0-rc.2"];
+  const verified = ["0.3.0-rc.1", "0.3.0-rc.2", "0.3.0-rc.3", "0.3.0-rc.4"];
   if (isSemverRange(range) && range.split("||").every((branch) =>
     verified.includes(branch.trim()) || branch.trim().split(/\s+/u).includes(ceiling))) return null;
   return `package.json: every engines.dsh range branch for a new release must include ${ceiling} or exactly pin ${verified.join(" or ")}; DSH includes prereleases`;

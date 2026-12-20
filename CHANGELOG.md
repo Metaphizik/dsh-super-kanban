@@ -7,7 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-- 任务卡片标题右侧新增固定位置的会话状态图标，按形状区分待处理、运行中、可能运行中、上一轮出错、上一轮中断与已归档，不会被依赖、问题或写冲突等提示挤掉；列表、悬浮看板和任务详情共用同一套判定规则，外部会话无实时通道时不误报为空闲。
+## [0.12.8] - 2026-12-20
+
+- 任务标题旁新增会话状态图标，区分待处理、运行中、可能运行中、上一轮已完成、出错、中断、空闲、已归档和状态未知。图标不改变任务所在列，也不会被阻塞提示挤掉。列表、悬浮看板和任务详情使用相同规则。见 [#30](https://github.com/topmindspace/dsh-super-kanban/issues/30)。
+- 增加 DSH 0.3.0-rc.3 与 0.3.0-rc.4 支持，保留原有宿主范围。感谢 [@maxid](https://github.com/maxid) 提交 [#31](https://github.com/topmindspace/dsh-super-kanban/pull/31)。
+- 电脑操作审批如有自动拒绝期限，拒绝按钮会显示剩余秒数。查看或翻页处理当前请求时通知 DSH 取消本次自动拒绝，仍需你明确决定。其他请求继续倒计时。
+
+English. Linked session icons show live activity and the latest turn outcome independently of task status. This patch adds DSH 0.3.0-rc.3 and rc.4 support. Timed computer-use requests show the remaining seconds. Reviewing one cancels its automatic rejection without granting permission or affecting other requests.
 
 ## [0.12.7] - 2026-12-14
 
@@ -695,7 +701,8 @@ workspace into a maintainable task board.
   v0.5.0 model requests go through the DSH native model service — see the
   current SECURITY.md.)*
 
-[Unreleased]: https://github.com/topmindspace/dsh-super-kanban/compare/v0.12.7...HEAD
+[Unreleased]: https://github.com/topmindspace/dsh-super-kanban/compare/v0.12.8...HEAD
+[0.12.8]: https://github.com/topmindspace/dsh-super-kanban/compare/v0.12.7...v0.12.8
 [0.12.7]: https://github.com/topmindspace/dsh-super-kanban/compare/v0.12.5...v0.12.7
 [0.12.5]: https://github.com/topmindspace/dsh-super-kanban/compare/v0.12.4...v0.12.5
 [0.12.4]: https://github.com/topmindspace/dsh-super-kanban/compare/v0.12.3...v0.12.4
