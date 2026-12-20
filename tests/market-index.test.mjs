@@ -153,7 +153,7 @@ test("future releases must exclude next-minor prereleases in the builder and the
   const unsafe = ">=0.2.1-rc.5 <0.3.0";
   const safe = ">=0.2.1-rc.5 <0.3.0-0";
   for (const range of [unsafe, `${safe} || >=0.3.0-alpha.1`, `${safe} || >=0.3.0-rc.1`,
-    `${safe} || >=0.3.0-rc.2`, `${safe} || 0.3.0-rc.3`, `${safe} || 0.3.0`]) {
+    `${safe} || >=0.3.0-rc.2`, `${safe} || 0.3.0-rc.5`, `${safe} || 0.3.0`]) {
     next.engines = { ...pkg.engines, dsh: range };
     fs.writeFileSync(path.join(root, "package.json"), JSON.stringify(next));
     assert.throws(() => buildMarketIndex({ pkg: next, commit: COMMIT_B, previous: index }), /0\.3\.0-0/);
