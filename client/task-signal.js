@@ -105,168 +105,66 @@ function sessionCompletionLabel(task) {
   return ["session_goal", "session_todos"].includes(task.completionBasis) ? t("会话已完成，未经人工验收") : "";
 }
 
-const SESSION_STATE_RANK = Object.freeze({
-  pending: 0,
-  running: 1,
-  estimated: 2,
-  error: 3,
-  interrupted: 4,
-  archived: 5,
-  idle: 6,
-});
+// Activity can come from any linked session. A quiet supporting session (even
+// an archived one) must not replace the primary session's own last-turn state.
+const SESSION_STATE_RANK = Object.freeze({ pending: 0, running: 1, estimated: 2, error: 3 });
 
-// Single source of truth for a task's live session dimension across cards,
-// list/attention rows, floating panel, and the task drawer. Pass options.sessionId
-// to inspect one specific linked session (e.g. the drawer's primary session row).
 function sessionLiveState(task, host, options = null) {
-  if (!task || typeof task !== "object") return { kind: "none", label: "", tooltip: "", count: 0, sessions: [] };
-  const targetSessionId = options?.sessionId ? String(options.sessionId) : "";
-  const rawSessions = Array.isArray(task.sessions) ? task.sessions.filter((item) => item?.id) : [];
-  const primaryId = String(task.primarySessionId || task.sessionContext?.sessionId || rawSessions[0]?.id || "");
-  const sessionMap = new Map();
-  if (primaryId) {
-    const matched = rawSessions.find((item) => item.id === primaryId);
-    sessionMap.set(primaryId, String(matched?.title || (task.sessionContext?.sessionId === primaryId || !task.sessionContext?.sessionId ? task.sessionContext?.title : "") || ""));
-  }
-  for (const item of rawSessions) {
-    if (!sessionMap.has(item.id)) sessionMap.set(item.id, String(item.title || ""));
-  }
-  const pendingList = Array.isArray(task.pendingSessions) ? task.pendingSessions.filter(Boolean) : [];
-  const pendingById = new Map();
-  for (const item of pendingList) {
-    if (item.id && !pendingById.has(item.id)) pendingById.set(item.id, item);
-    if (item.id && !sessionMap.has(item.id)) sessionMap.set(item.id, String(item.title || ""));
-  }
-  const hasRunningIds = Array.isArray(task.runningSessionIds);
-  const runningSet = new Set(hasRunningIds ? task.runningSessionIds.filter(Boolean) : []);
-  for (const id of runningSet) {
-    if (!sessionMap.has(id)) sessionMap.set(id, "");
-  }
-  if (targetSessionId && !sessionMap.has(targetSessionId)) {
-    sessionMap.set(targetSessionId, String(task.sessionContext?.sessionId === targetSessionId ? task.sessionContext?.title || "" : ""));
+  const sessions = Array.isArray(task?.sessions) ? task.sessions.filter(item => item?.id) : [];
+  const primaryId = task?.primarySessionId || task?.sessionContext?.sessionId || sessions[0]?.id;
+  const context = !task?.sessionContext?.sessionId || task.sessionContext.sessionId === primaryId ? task?.sessionContext : null;
+  const links = new Map();
+  if (primaryId) links.set(primaryId, context?.title || "");
+  for (const { id, title } of sessions) links.set(id, title || links.get(id) || "");
+  if (!links.size) {
+    // External tools have no DSH channel. Suppress their badge entirely.
+    return { kind: task?.externalRefs?.length ? "unknown" : "none", label: "", tooltip: "", count: 0, sessions: [] };
   }
 
-  const contextMatchesPrimary = Boolean(
-    task.sessionContext && (!primaryId || !task.sessionContext.sessionId || task.sessionContext.sessionId === primaryId),
-  );
-  const primaryTurnEnd = contextMatchesPrimary ? (task.sessionContext.lastTurnEnd || null) : null;
-  const primaryEstimated = Boolean(contextMatchesPrimary && task.sessionContext.isLive && task.sessionContext.estimated);
-  const primaryLive = Boolean(contextMatchesPrimary && task.sessionContext.isLive && !task.sessionContext.estimated);
-  const hasSignalOnly = Boolean(!targetSessionId && (pendingList.length || Number(task.runningSessions) > 0 || primaryLive || primaryEstimated || primaryTurnEnd));
-
-  if (sessionMap.size === 0 && !hasSignalOnly) {
-    const isExternalOnly = Array.isArray(task.externalRefs) && task.externalRefs.length > 0;
-    return { kind: isExternalOnly ? "unknown" : "none", label: "", tooltip: "", count: 0, sessions: [] };
-  }
-
-  const pendingPriority = (item) => (typeof INTERACTION_PRIORITY === "object" && INTERACTION_PRIORITY && Object.hasOwn(INTERACTION_PRIORITY, item?.kind)
-    ? INTERACTION_PRIORITY[item.kind] : 9);
-  const entries = [];
-  const inspectList = targetSessionId ? [[targetSessionId, sessionMap.get(targetSessionId) || ""]] : [...sessionMap.entries()];
-  for (const [id, title] of inspectList) {
-    const isPrimary = Boolean(primaryId && id === primaryId);
-    const pending = pendingById.get(id);
-    const isRunning = runningSet.has(id) || (isPrimary && primaryLive && !hasRunningIds);
-    const nativeArchived = (typeof archiveSessionState === "function" ? archiveSessionState(host, id) : "unknown") === "archived";
-    if (pending) {
-      entries.push({ id, title, kind: "pending", label: pending.label || t("待你处理"), priority: pendingPriority(pending) });
-    } else if (isRunning) {
-      entries.push({ id, title, kind: "running", label: t("会话运行中") });
-    } else if (nativeArchived) {
-      entries.push({ id, title, kind: "archived", label: t("会话已归档") });
-    } else if (isPrimary && primaryEstimated) {
-      entries.push({ id, title, kind: "estimated", label: t("可能运行中") });
-    } else if (isPrimary && primaryTurnEnd === "error") {
-      entries.push({ id, title, kind: "error", label: t("上一轮出错") });
-    } else if (isPrimary && (primaryTurnEnd === "interrupted" || primaryTurnEnd === "aborted")) {
-      entries.push({ id, title, kind: "interrupted", label: t("上一轮中断") });
-    } else {
-      entries.push({
-        id,
-        title,
-        kind: "idle",
-        label: isPrimary && primaryTurnEnd === "completed" ? t("空闲 · 上一轮已完成") : t("会话空闲"),
-      });
+  const pending = new Map((task.pendingSessions || []).filter(item => item?.id).map(item => [item.id, item]));
+  const running = new Set(task.runningSessionIds || []);
+  const idle = new Set(task.idleSessionIds || []);
+  const failed = new Set(task.failedSessionIds || []);
+  const liveChannel = Array.isArray(task.runningSessionIds);
+  const inspect = (id, title) => {
+    const row = (kind, label) => ({ id, title, kind, label });
+    const request = pending.get(id);
+    if (request) {
+      const priority = typeof INTERACTION_PRIORITY === "object" && Object.hasOwn(INTERACTION_PRIORITY, request.kind)
+        ? INTERACTION_PRIORITY[request.kind] : 9;
+      return { ...row("pending", request.label || t("待你处理")), priority };
     }
-  }
-
-  if (entries.length === 0) {
-    if (pendingList.length) {
-      entries.push({ id: "", title: String(pendingList[0].title || ""), kind: "pending", label: pendingList[0].label || t("待你处理"), priority: pendingPriority(pendingList[0]) });
-    } else if (Number(task.runningSessions) > 0 || primaryLive) {
-      entries.push({ id: "", title: String(task.sessionContext?.title || ""), kind: "running", label: t("会话运行中") });
-    } else if (primaryEstimated) {
-      entries.push({ id: "", title: String(task.sessionContext?.title || ""), kind: "estimated", label: t("可能运行中") });
-    } else if (primaryTurnEnd === "error") {
-      entries.push({ id: "", title: String(task.sessionContext?.title || ""), kind: "error", label: t("上一轮出错") });
-    } else if (primaryTurnEnd === "interrupted" || primaryTurnEnd === "aborted") {
-      entries.push({ id: "", title: String(task.sessionContext?.title || ""), kind: "interrupted", label: t("上一轮中断") });
-    } else {
-      entries.push({
-        id: "",
-        title: String(task.sessionContext?.title || ""),
-        kind: "idle",
-        label: primaryTurnEnd === "completed" ? t("空闲 · 上一轮已完成") : t("会话空闲"),
-      });
+    const snapshot = id === primaryId ? context : null;
+    if (running.has(id) || (!liveChannel && snapshot?.isLive && !snapshot.estimated)) return row("running", t("会话运行中"));
+    if (typeof archiveSessionState === "function" && archiveSessionState(host, id) === "archived") return row("archived", t("会话已归档"));
+    if (failed.has(id)) return row("error", t("上一轮出错"));
+    // Missing status does not establish inactivity or deletion. Do not let
+    // an old scan make an unavailable linked session look finished.
+    if (liveChannel && !idle.has(id)) return row("unknown", t("会话状态未知"));
+    if (!liveChannel && snapshot?.isLive && snapshot.estimated) return row("estimated", t("可能运行中"));
+    // A follow-up can arrive after the recorded turn end and before a new
+    // turn starts. Its result is not the previous turn's result.
+    switch (snapshot?.pendingUserSeq > 0 ? null : snapshot?.lastTurnEnd) {
+      case "error": return row("error", t("上一轮出错"));
+      case "interrupted":
+      case "aborted": return row("interrupted", t("上一轮中断"));
+      case "completed": return row("completed", t("上一轮已完成"));
+      default: return idle.has(id) ? row("idle", t("会话空闲")) : row("unknown", t("会话状态未知"));
     }
-  }
+  };
 
-  entries.sort((first, second) => (SESSION_STATE_RANK[first.kind] ?? 9) - (SESSION_STATE_RANK[second.kind] ?? 9)
-    || (first.priority ?? 9) - (second.priority ?? 9));
-
-  const pendingCount = targetSessionId
-    ? entries.filter((item) => item.kind === "pending").length
-    : Math.max(entries.filter((item) => item.kind === "pending").length, pendingList.length);
-  const runningCount = targetSessionId
-    ? entries.filter((item) => item.kind === "running").length
-    : Math.max(entries.filter((item) => item.kind === "running").length, Number(task.runningSessions) || 0);
-  const primaryEntry = primaryId ? entries.find((item) => item.id === primaryId) : null;
-  const allArchived = entries.length > 0 && entries.every((item) => item.kind === "archived");
-
-  let kind = "idle";
-  let count = entries.length;
-  let label = t("会话空闲");
-
-  if (pendingCount > 0) {
-    kind = "pending";
-    count = pendingCount;
-    label = count > 1 ? t("{0} 个会话待处理", [count]) : (entries[0]?.label || pendingList[0]?.label || t("待你处理"));
-  } else if (runningCount > 0) {
-    kind = "running";
-    count = runningCount;
-    label = count > 1 ? t("{0} 个会话运行中", [count]) : t("会话运行中");
-  } else if (entries[0]?.kind === "estimated") {
-    kind = "estimated";
-    count = 1;
-    label = t("可能运行中");
-  } else if (entries[0]?.kind === "error") {
-    kind = "error";
-    count = 1;
-    label = t("上一轮出错");
-  } else if (entries[0]?.kind === "interrupted") {
-    kind = "interrupted";
-    count = 1;
-    label = t("上一轮中断");
-  } else if (primaryEntry?.kind === "archived" || allArchived) {
-    kind = "archived";
-    count = entries.filter((item) => item.kind === "archived").length || 1;
-    label = t("会话已归档");
-  } else {
-    kind = "idle";
-    count = entries.length;
-    label = t("会话空闲");
-  }
-
+  const target = options?.sessionId;
+  const entries = target ? [inspect(target, links.get(target) || "")] : Array.from(links, ([id, title]) => inspect(id, title));
+  // Stable sorting preserves the primary session first for all quiet states.
+  entries.sort((a, b) => (SESSION_STATE_RANK[a.kind] ?? 4) - (SESSION_STATE_RANK[b.kind] ?? 4)
+    || (a.priority ?? 9) - (b.priority ?? 9));
+  const first = entries[0], kind = first.kind;
+  const count = entries.filter(item => item.kind === kind).length;
+  const label = count > 1 && kind === "pending" ? t("{0} 个会话待处理", [count])
+    : count > 1 && kind === "running" ? t("{0} 个会话运行中", [count]) : first.label;
   const headline = kind === "estimated" ? t("可能运行中（推测，宿主未提供实时状态）") : label;
-  let tooltip = headline;
-  if (entries.length > 1) {
-    const lines = entries.map((item) => [item.label, item.title].filter(Boolean).join(" · "));
-    tooltip = [headline, ...lines].join("\n");
-  } else if (entries.length === 1) {
-    const single = entries[0];
-    const baseText = kind === "estimated" ? headline : (single.label || label);
-    tooltip = [baseText, single.title].filter(Boolean).join(" · ");
-  }
-
+  const tooltip = entries.length === 1
+    ? [headline, first.title].filter(Boolean).join(" · ")
+    : [headline, ...entries.map(item => [item.label, item.title].filter(Boolean).join(" · "))].join("\n");
   return { kind, label, tooltip, count, sessions: entries };
 }

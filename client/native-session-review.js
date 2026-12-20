@@ -12,7 +12,10 @@ function useNativeArchiveWatch(host, active = true) {
     try { return typeof host?.nativeArchiveRevision === "function" ? host.nativeArchiveRevision() : null; }
     catch { return null; }
   };
-  const last = React.useRef(read());
+  // Sorting the archive registry on every card edit or timer tick is costly.
+  // Only read its revision on mount, activation and actual workspace events.
+  const last = React.useRef();
+  if (last.current === undefined) last.current = active ? read() : null;
   const [, bump] = React.useState(0);
   React.useEffect(() => {
     if (!active || typeof host?.watchNativeArchive !== "function") return;
@@ -27,8 +30,9 @@ function useNativeArchiveWatch(host, active = true) {
         bump((n) => n + 1);
       }
     };
+    const stop = host.watchNativeArchive(() => sync(true));
     sync(false);
-    return host.watchNativeArchive(() => sync(true));
+    return stop;
   }, [active, host?.watchNativeArchive, host?.nativeArchiveRevision]);
 }
 function reviewedNativeLink(task, id) {

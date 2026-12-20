@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 
 function liveShell() {
   const React = window.React, h = React.createElement;
-  const statuses = new Map();
+  const statuses = new Map(["s-err", "s-int", "s-completed"].map((id) => [id, { running: false }]));
   const statusListeners = new Set();
   const archiveIds = new Set(["s-archived"]);
   const archiveListeners = new Set();
@@ -103,8 +103,10 @@ export async function verifySessionStateBadges(page, fixture) {
       { ...base, id: "t-arch-mix", title: "Archived primary with live helper", primarySessionId: "s-archived",
         sessions: [{ id: "s-archived", title: "Archived primary" }, { id: "s-helper", title: "Live helper" }],
         sessionContext: { sessionId: "s-archived", title: "Archived primary", isLive: false, lastActivityAt: now } },
+      { ...base, id: "t-completed", title: "Completed turn card", primarySessionId: "s-completed",
+        sessions: [{ id: "s-completed", title: "Prior turn" }], sessionContext: { sessionId: "s-completed", title: "Prior turn", isLive: false, lastTurnEnd: "completed", lastActivityAt: now } },
       { ...base, id: "t-idle", title: "Idle session card", primarySessionId: "s-idle",
-        sessions: [{ id: "s-idle", title: "Quiet chat" }], sessionContext: { sessionId: "s-idle", title: "Quiet chat", isLive: false, lastTurnEnd: "completed", lastActivityAt: now } },
+        sessions: [{ id: "s-idle", title: "Quiet chat" }], sessionContext: null },
       { ...base, id: "t-ext", title: "External tool only card", status: "backlog", primarySessionId: null,
         sessions: [], sessionContext: null,
         externalRefs: [{ tool: "codex", nativeId: "cx-1", directory: "/demo", title: "External", at: now }] },
@@ -130,19 +132,38 @@ export async function verifySessionStateBadges(page, fixture) {
   const badge = (id) => card(id).locator(".sk-card-v3-head .sk-session-badge");
 
   // 1. Running icon survives write-overlap urgent signal; no duplicate sk-run-label
-  await badge("t-overlap").waitFor();
+  await card("t-overlap").locator(".sk-session-badge.is-running").waitFor();
   assert.equal(await badge("t-overlap").getAttribute("data-session-state"), "running");
   assert.match(await card("t-overlap").innerText(), /可能同时修改/);
   assert.equal(await card("t-overlap").locator(".sk-run-label").count(), 0);
 
-  // 2. Multi-session count badge, pending, error, interrupted, idle/external hidden
+  // 2. Multi-session count, pending, terminal turns, missing baseline and external-only cards
   assert.equal(await badge("t-multi-run").getAttribute("data-session-state"), "running");
   assert.equal(await badge("t-multi-run").locator(".sk-session-badge-count").innerText(), "3");
   assert.equal(await badge("t-pending").getAttribute("data-session-state"), "pending");
   assert.equal(await badge("t-error").getAttribute("data-session-state"), "error");
   assert.equal(await badge("t-int").getAttribute("data-session-state"), "interrupted");
-  assert.equal(await badge("t-idle").count(), 0);
+  assert.equal(await badge("t-completed").getAttribute("data-session-state"), "completed");
+  await badge("t-completed").hover();
+  assert.ok(await badge("t-completed").evaluate(el => el.matches(":hover")), "the card's hit area leaves its session tooltip reachable");
+  assert.match(await badge("t-completed").getAttribute("title"), /上一轮已完成 · Prior turn/);
+  assert.equal(await badge("t-idle").getAttribute("data-session-state"), "unknown");
   assert.equal(await badge("t-ext").count(), 0);
+
+  // Native events update the existing card without a scan or a column change.
+  const transition = async (status, kind, label) => {
+    await page.evaluate(value => window.__sessionProbe.setStatus("s-idle", value), status);
+    await card("t-idle").locator(".sk-session-badge.is-" + kind).waitFor();
+    assert.equal(await badge("t-idle").getAttribute("aria-label"), label);
+    assert.ok((await card("t-idle").locator(".sk-card-open").getAttribute("aria-label")).includes(label));
+    assert.equal(await card("t-idle").locator(".sk-card-v3-head .sk-dot.is-in_progress").count(), 1);
+  };
+  await transition({ running: false, completionUnread: true }, "idle", "会话空闲");
+  await transition({ running: true }, "running", "会话运行中");
+  await transition({ running: true, pendingInteraction: { kind: "question" } }, "pending", "待回答");
+  await transition({ running: false, completionFailed: true }, "error", "上一轮出错");
+  await transition(null, "unknown", "会话状态未知");
+  await transition({ running: false }, "idle", "会话空闲");
 
   // 3. Geometry: header badge sits cleanly between title and quick-trigger with zero overlap
   const rects = await card("t-overlap").evaluate((el) => {
@@ -170,10 +191,12 @@ export async function verifySessionStateBadges(page, fixture) {
 
   // 5. Live archive event updates idle card immediately without reloading /state; unrelated workspace touches stay quiet
   await page.evaluate(() => window.__sessionProbe.setArchived("s-idle", true));
-  await badge("t-idle").waitFor();
+  await card("t-idle").locator(".sk-session-badge.is-archived").waitFor();
   assert.equal(await badge("t-idle").getAttribute("data-session-state"), "archived");
   await page.evaluate(() => window.__sessionProbe.touchWorkspaceOnly());
   assert.equal(await badge("t-idle").getAttribute("data-session-state"), "archived");
+  await page.evaluate(() => window.__sessionProbe.setArchived("s-idle", false));
+  await card("t-idle").locator(".sk-session-badge.is-idle").waitFor();
 
   // 6. Drawer shows per-session state: primary session is archived while secondary helper is running
   await card("t-arch-mix").locator(".sk-card-open").click();

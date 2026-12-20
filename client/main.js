@@ -148,10 +148,12 @@ window.__ModuleLoader__.load({
       const sessions = new Map((task.sessions || []).filter((session) => session?.id).map((session) => [session.id, session.title]));
       const primaryId = task.primarySessionId || task.sessionContext?.sessionId || sessions.keys().next().value;
       const context = task.sessionContext?.sessionId && task.sessionContext.sessionId !== primaryId ? null : task.sessionContext;
-      if (primaryId && !sessions.has(primaryId)) sessions.set(primaryId, task.sessionContext?.title);
+      if (primaryId && !sessions.has(primaryId)) sessions.set(primaryId, context?.title);
       const primary = primaryId ? statuses.get(primaryId) : null;
       const pendingSessions = [];
       const runningSessionIds = [];
+      const idleSessionIds = [];
+      const failedSessionIds = [];
       const scope = taskScopeLabel(task);
       for (const [id, title] of sessions) {
         const native = statuses.get(id);
@@ -164,6 +166,11 @@ window.__ModuleLoader__.load({
           }));
         } else if (native?.running === true) {
           runningSessionIds.push(id);
+        } else {
+          // DSH leaves running undefined until it has a baseline. An unread
+          // mark can be manual; only completionFailed is evidence of a result.
+          if (native?.running === false) idleSessionIds.push(id);
+          if (native?.completionFailed === true) failedSessionIds.push(id);
         }
       }
       return {
@@ -171,8 +178,10 @@ window.__ModuleLoader__.load({
         pendingSessions,
         runningSessions: runningSessionIds.length,
         runningSessionIds,
+        idleSessionIds,
+        failedSessionIds,
         sessionContext: primaryId
-          ? { ...context, sessionId: primaryId, title: context?.title || sessions.get(primaryId),
+          ? { ...context, sessionId: primaryId, title: context?.title || sessions.get(primaryId), estimated: false,
               isLive: primary?.running === true && !primary?.pendingInteraction }
           : task.sessionContext,
       };
@@ -1072,7 +1081,7 @@ window.__ModuleLoader__.load({
       return h(React.Fragment, null,
         (task.sessions || []).map((entry) => h("div", { className: "sk-management-row", key: entry.id },
           h("span", { className: "sk-management-session" },
-            SessionStateBadge({ state: sessionLiveState(task, host, { sessionId: entry.id }), showIdle: true }),
+            SessionStateBadge({ state: sessionLiveState(task, host, { sessionId: entry.id }) }),
             h("span", null, entry.title || entry.id, entry.id === task.primarySessionId ? t(" · 主会话") : "", entry.continuedAt ? t(" · 续做") : "")),
           archiveSessionState(host, entry.id) === "archived" && reviewArchivedSession ?
             h("span", { className:"sk-inline-actions" }, h("small", null, t("DSH 会话已归档")),

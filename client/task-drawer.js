@@ -1229,7 +1229,7 @@ function TaskDrawer({ task, missingSource = false, onDraftStatus, onDiscardDraft
             "div",
             { className: "sk-session-line" },
             h(Icon, { name: "chat", size: 14, className: "sk-session-icon" }),
-            SessionStateBadge({ state: sessionState, showIdle: true }),
+            SessionStateBadge({ state: sessionState }),
             h("span", { className: "sk-session-title", title: session.title }, session.title),
           ),
           h(

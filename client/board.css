@@ -721,7 +721,7 @@ body[data-ds-dark-theme] .sk-btn-primary-v3:hover{background:var(--sk-primary-ho
 .sk-collection-pager{position:sticky;top:0;z-index:1;background:var(--sk-bg);margin-block-end:6px}
 .sk-task-list{list-style:none;margin:0;padding:0;display:grid;gap:6px}
 .sk-task-row{display:flex;align-items:center;gap:8px;padding:5px 8px 5px calc(8px + var(--sk-depth,0) * 13px);border:1px solid var(--sk-line);border-radius:8px;background:var(--sk-surface)}
-.sk-task-row-main{flex:1;min-width:0;display:grid;gap:4px;padding:6px;text-align:start;background:none;border:0;border-radius:6px;color:var(--sk-ink);font:inherit}
+.sk-task-row-main{flex:1;min-width:0;display:grid;grid-template-columns:minmax(0,1fr);gap:4px;padding:6px;text-align:start;background:none;border:0;border-radius:6px;color:var(--sk-ink);font:inherit}
 button.sk-task-row-main{cursor:pointer}
 .sk-task-row-title{display:flex;gap:7px;align-items:center;font-size:13px;font-weight:500;overflow-wrap:anywhere}
 .sk-task-row-summary,.sk-task-row-meta{font-size:12px;color:var(--sk-ink-3);overflow-wrap:anywhere}
@@ -816,21 +816,19 @@ button.sk-task-row-main{cursor:pointer}
 .sk-run-label::before{content:"";width:6px;height:6px;flex:none;border-radius:50%;background:var(--sk-green)}
 .sk-run-label:not(.is-estimated)::before{animation:skPulse 1.8s ease-in-out infinite}
 .sk-run-label.is-estimated::before{background:var(--sk-ink-4)}
-.sk-session-badge{display:inline-flex;align-items:center;gap:3px;flex:none;line-height:1;vertical-align:middle;color:var(--sk-ink-4)}
+.sk-session-badge{display:inline-flex;align-items:center;gap:3px;flex:none;line-height:1;vertical-align:middle;color:var(--sk-ink-3)}
 .sk-session-badge-icon{display:block;flex:none}
 .sk-session-badge-halo{opacity:.24}
 .sk-session-badge-count{font-size:10px;font-weight:600;line-height:1;font-variant-numeric:tabular-nums}
-.sk-session-badge-text{font-size:11px;line-height:1.2;color:var(--sk-ink-2);white-space:nowrap}
+.sk-session-badge-text{min-width:0;font-size:11px;line-height:1.2;color:var(--sk-ink-2);white-space:normal;overflow-wrap:anywhere}
 .sk-session-badge.is-pending{color:var(--sk-amber)}
 .sk-session-badge.is-running{color:var(--sk-green)}
 .sk-session-badge.is-running .sk-session-badge-icon{animation:skPulse 1.8s ease-in-out infinite}
-.sk-session-badge.is-estimated{color:var(--sk-ink-4)}
 .sk-session-badge.is-error{color:var(--sk-red)}
 .sk-session-badge.is-interrupted{color:var(--sk-amber)}
-.sk-session-badge.is-archived,.sk-session-badge.is-idle{color:var(--sk-ink-4);opacity:.72}
 .sk-card-v3-head .sk-session-badge{margin-top:2px}
 .sk-float-row-head .sk-session-badge{margin-inline-start:auto;align-self:flex-start;margin-top:2px}
-.sk-task-row-meta>.sk-session-badge{margin-inline-end:8px;vertical-align:-2px}
+.sk-task-row-meta>.sk-session-badge{max-width:calc(100% - 8px);margin-inline-end:8px;vertical-align:middle}
 .sk-page.is-side.sk-tier-narrow .sk-card-v3-head .sk-session-badge{margin-top:1px}
 .sk-card-planning,.sk-task-plan-line{display:flex;align-items:center;flex-wrap:wrap;gap:5px 10px;color:var(--sk-ink-2);font-size:11px}
 .sk-planning-fields{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
@@ -1422,6 +1420,14 @@ button.sk-pin-open::after{content:"";position:absolute;inset:0}
 .sk-tier-narrow .sk-row-due-quick{flex-direction:column;align-items:stretch}
 .sk-tier-narrow .sk-row-due-quick .sk-text{min-height:32px}
 .sk-row-due-quick .sk-text:is(:hover,:focus-visible){background:var(--sk-hover);color:var(--sk-ink);text-decoration:none}
+/* The pane can shrink a frame before the board tier catches up. Reserve a
+   separate line for both date actions based on the list's actual width. */
+.sk-task-list:has(.sk-row-due-quick){container:sk-dates / inline-size}
+@container sk-dates (max-width:420px){
+  .sk-task-row:has(.sk-row-due-quick){display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:start;gap:4px}
+  .sk-task-row>.sk-row-due-quick{grid-column:1/-1;grid-row:2;flex-direction:row;align-items:stretch}
+  .sk-row-due-quick .sk-text{flex:1;min-width:0;min-height:32px;white-space:normal;overflow-wrap:anywhere}
+}
 /* 产出视图文件归属信息 */
 .sk-artifact-task-ref{font-size:11px;color:var(--sk-ink-3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:240px}
 /* 抽屉原位即点即改属性条、锁定标识与上下切换 */

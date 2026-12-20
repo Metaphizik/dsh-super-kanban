@@ -13,6 +13,7 @@ import os from "node:os";
 import path from "node:path";
 import zlib from "node:zlib";
 
+import { analyzeSessionRules } from "../server/analyzer-rules.mjs";
 import {
   SESSION_FILE_NAME,
   buildDigest,
@@ -1516,7 +1517,43 @@ test("extractToolCallDetail extracts commands, targets, justifications and bound
   const found = source.findToolCall(parsed, "call-99");
   assert.equal(found.command, "ls -la");
   assert.equal(found.cwd, "/projects/alpha/sub");
+  // DSH rc.4 can execute Bash without the model-facing description.
+  assert.equal(found.description, null);
+  assert.equal(found.approvalContextComplete, true);
+  assert.equal(source.readApiEvents(parsed).find(event => event.seq === 3).text, "bash(ls -la)");
   assert.equal(source.findToolCall(parsed, "missing-call"), null);
+});
+
+test("DSH rc.3+ CUA timeouts stay visible when the host completes the turn", t => {
+  const home = tempDir(t), source = createSessionSource({ dshHome: home }), id = "approval-timeouts";
+  const now = Date.now() - 1000;
+  const rows = [
+    { type: "session", id, cwd: home, version: 4, createdAt: now, isSeeded: false, delegationDepth: 0 },
+    evt("turn/start", 0, now, { turn: 1 }),
+    evt("user/message", 1, now + 1, { source: { kind: "user" }, content: "Open the editor and test keyboard input" }),
+  ];
+  const timeouts = ["APP_ACCESS_TIMED_OUT", "SYSTEM_INPUT_APPROVAL_TIMED_OUT"];
+  for (const [i, code] of timeouts.entries()) {
+    const seq = rows.length - 1, callId = "access-" + i;
+    const args = i ? { method: "pressKey", params: { key: "Tab", useSystemInput: true } }
+      : { method: "getApp", params: { selector: "Editor" } };
+    rows.push(evt("tool/call", seq, now + seq, { name: "cua", callId, arguments: JSON.stringify(args) }));
+    rows.push({ ...evt("tool/result", seq + 1, now + seq + 1, {
+      message: { role: "tool", source: { kind: "tool", callId }, toolCallId: callId, isError: true,
+        content: [{ type: "text", text: "Error: " + code }] },
+      error: { name: "NativeError", code },
+    }), surfaceOp: "append", sourceEventSeqs: [seq] });
+  }
+  rows.push(evt("turn/end", 6, now + 6, { turn: 1, reason: { kind: "completed" } }));
+  writeSessionAt(home, "demo", id, framesOf(rows));
+  const parsed = source.loadParsed(source.discover().sessions[0]);
+  assert.equal(parsed.lastTurnEnd.kind, "completed");
+  const errors = source.readApiEvents(parsed).filter(event => event.kind === "error");
+  assert.deepEqual(errors.map(event => [event.toolName, event.text]), timeouts.map(code => ["cua", "Error: " + code]));
+  const [task] = analyzeSessionRules(parsed).tasks;
+  assert.equal(task.status, "in_progress");
+  assert.equal(task.attention, "review");
+  assert.equal(task.completionBasis, null);
 });
 
 test("v4 execution roots are inherited across forks but remote writes and fork closers never become local evidence", t => {

@@ -22,6 +22,14 @@ Switch surfaces from **More board actions** in the board toolbar, the small chev
 
 ## Follow parallel sessions and in-board approvals
 
+**Read the session icon.** Hover over the icon by the title to inspect all linked sessions. Pending requests take priority over running sessions. The number counts sessions in the displayed state. A completed turn can still leave work to verify or accept. Session icons never move a task to another column.
+
+- Idle means DSH has confirmed inactivity and there is no turn outcome to display. A recent scan can suggest possible activity when live updates are unavailable.
+- Unknown means there is too little evidence to determine the state. The session may still exist. Tasks with no DSH session have no icon.
+- Each state has a distinct shape. Reduced motion disables the running animation.
+
+**Review timed approvals.** On DSH 0.3.0-rc.3 and rc.4 the Reject button can show a countdown for computer use. Moving the pointer inside an approval card, focusing it or paging to a request asks DSH to cancel that request’s automatic rejection. Once confirmed, the countdown disappears across windows and stays off after you close the dialog. You still need to allow or deny access. Other unattended requests keep counting down. Open the original session for first-use notices and ordinary questions.
+
 1. Watch the whole workload in the full-page board, or keep the side board open alongside your active session.
 2. Open **Needs attention**, or act directly from the top live approval banner, a task card's **Approve** button, the task drawer, or the floating launcher strip. Tool approvals show the tool name, justification, working directory, and full command (with copy and retry) before you select **Allow once** or **Reject**. Plan reviews let you expand the full Markdown plan before selecting **Approve plan**. Approving or rejecting applies only to that session; a similar request in another session stays pending. Click **Open session** for the full context.
 3. Expand the floating board to review four fixed groups (**Awaiting acceptance**, **Needs attention**, **Running**, and **Recent**) with an inline search filter.

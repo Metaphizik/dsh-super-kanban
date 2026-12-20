@@ -8,7 +8,8 @@ export async function verifyDeadlineShortcut(page, fixture, language) {
     return [d.getFullYear(), d.getMonth() + 1, d.getDate()].map(n => String(n).padStart(2, "0")).join("-");
   });
   const tasks = [
-    { ...base, id: "past", title: "Release checklist", dueDate: "2001-02-03" },
+    { ...base, id: "past", title: "Release checklist", dueDate: "2001-02-03",
+      primarySessionId: "quiet", sessions: [{ id: "quiet", title: "Follow-up" }] },
     { ...base, id: "past2", title: "Review deployment", dueDate: "2001-01-01" },
     { ...base, id: "today", title: "Release report", dueDate: today },
     { ...base, id: "later", title: "Release planning", dueDate: "2099-09-09" },
@@ -42,6 +43,25 @@ export async function verifyDeadlineShortcut(page, fixture, language) {
   assert.equal(await search.inputValue(), "Release");
   assert.equal(await page.locator(".sk-task-row").count(), 2);
   assert.match(await page.locator(".sk-stats-total").innerText(), /2/);
+  // The actual row can already be narrow before ResizeObserver changes the
+  // board's tier, e.g. when dragging the edge of the DSH side pane.
+  const sample = page.locator('.sk-schedule-group[data-deadline="overdue"]');
+  await sample.locator(".sk-session-badge-text").waitFor();
+  assert.ok(await sample.evaluate(group => {
+    const original = group.style.width;
+    try {
+      return [276, 320, 372, 430].every(width => {
+        group.style.width = width + "px";
+        const row = group.querySelector(".sk-task-row");
+        const main = row.querySelector(".sk-task-row-main");
+        const dates = row.querySelector(".sk-row-due-quick");
+        const badge = row.querySelector(".sk-session-badge");
+        const a = badge.getBoundingClientRect(), b = dates.getBoundingClientRect();
+        return [group, row, main, dates, badge, ...dates.children].every(el => el.scrollWidth <= el.clientWidth + 1)
+          && (a.right <= b.left + 1 || a.bottom <= b.top + 1);
+      });
+    } finally { group.style.width = original; }
+  }), "session status and both quick-date actions fit independently of the outer board tier");
   const dueFilter = page.locator(".sk-due-filter input");
   assert.ok(await dueFilter.isChecked());
   await dueFilter.uncheck();

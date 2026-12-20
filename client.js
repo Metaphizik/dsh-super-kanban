@@ -1071,7 +1071,8 @@ window.__ModuleLoader__.load({
   "上一轮出错": "Last turn failed",
   "上一轮中断": "Last turn interrupted",
   "会话已归档": "Session archived",
-  "空闲 · 上一轮已完成": "Idle · last turn completed",
+  "上一轮已完成": "Last turn completed",
+  "会话状态未知": "Session status unknown",
   "可能运行中（推测，宿主未提供实时状态）": "Possibly running (estimated; host did not provide live status)",
   "未关联": "Not linked",
   "第 {0} 轮": "Turn {0}",
@@ -2293,7 +2294,7 @@ window.__ModuleLoader__.load({
       const key = typeof pending?.key === "string" ? pending.key : "";
       const call = pending?.callId || pending?.review?.callId || pending?.questions?.[0]?.intent?.callId;
       let fallback = null;
-      if (pending && typeof pending === "object" && (kind === "approval" || (!key && !call) || pending.questions?.[0]?.intent?.remember)) {
+      if (pending && typeof pending === "object" && (kind === "approval" || (!key && !call) || pending.questions?.[0]?.intent?.kind === "approval")) {
         if (!requestInstances.has(pending)) requestInstances.set(pending, ++nextRequestInstance);
         fallback = requestInstances.get(pending);
       }
@@ -2346,32 +2347,61 @@ window.__ModuleLoader__.load({
       return { title: clip(title, 120), description: clip(rest.join(" "), 180) };
     }
 
-    function questionCanAnswer(pending) {
-      if (!pending || typeof pending.answer !== "function" || Array.isArray(pending.review) || pending.answerable === false) return false;
-      if (typeof pending.snapshot === "function") {
-        try {
-          const snap = pending.snapshot();
-          return Boolean((snap?.channel === "waterfall" || snap?.channel === "rpc") && !snap.closed);
-        } catch {
-          return false;
-        }
-      }
-      return true;
-    }
-
-    // DSH 0.3.0-rc.3 lets a blocking question carry a Host-enforced deadline. The
-    // snapshot also exposes `hold()`: calling it while the user is reading or
-    // acting on the card disables expiry without answering. Older hosts and plain
-    // carriers omit autoReject, so every helper stays optional.
-    function pendingAutoReject(pending) {
-      if (!pending || typeof pending !== "object" || typeof pending.snapshot !== "function") return null;
+    function openQuestionSnapshot(pending) {
       try {
-        const autoReject = pending.snapshot()?.autoReject;
-        return autoReject && Number.isFinite(autoReject.remainingMs) && typeof autoReject.hold === "function"
-          ? autoReject : null;
+        const snap = pending.snapshot();
+        if (!snap || snap.closed || (snap.channel !== "waterfall" && snap.channel !== "rpc")) return null;
+        // The expiry frame can arrive before DSH withdraws the answer channel.
+        if (snap.autoReject && (!Number.isFinite(snap.autoReject.remainingMs) || snap.autoReject.remainingMs <= 0)) return null;
+        return snap;
       } catch {
         return null;
       }
+    }
+
+    function questionCanAnswer(pending) {
+      if (!pending || typeof pending.answer !== "function" || Array.isArray(pending.review) || pending.answerable === false) return false;
+      return typeof pending.snapshot !== "function" || Boolean(openQuestionSnapshot(pending));
+    }
+
+    function subscribeQuestion(pending, notify) {
+      try {
+        const stop = pending.subscribe?.(notify);
+        if (typeof stop === "function") return stop;
+      } catch {
+        // An optional host service may already be disposed during a profile reload.
+      }
+      return () => {};
+    }
+
+    // Only expose this on validated computer-use decisions. Holding permanently
+    // cancels expiry across windows, including for ordinary read-only notices.
+    function computerUseDeadline(pending, sessionId) {
+      const read = () => {
+        if ((pending.sessionId !== undefined && pending.sessionId !== sessionId) ||
+            typeof pending.answer !== "function" || pending.answerable === false || Array.isArray(pending.review) ||
+            typeof pending.snapshot !== "function") return null;
+        const timer = openQuestionSnapshot(pending)?.autoReject;
+        return typeof timer?.hold === "function" ? timer : null;
+      };
+      return {
+        autoRejectSeconds: () => {
+          const deadline = read();
+          return deadline ? Math.ceil(deadline.remainingMs / 1000) : null;
+        },
+        holdAutoReject: () => {
+          const deadline = read();
+          if (!deadline) return false;
+          try {
+            deadline.hold();
+            return true;
+          } catch {
+            return false;
+          }
+        },
+        // The first timer frame may arrive after the question becomes answerable.
+        subscribeAutoReject: notify => questionCanAnswer(pending) ? subscribeQuestion(pending, notify) : () => {},
+      };
     }
 
     // PendingQuestion can gain or lose its answer channel without a new
@@ -2387,7 +2417,7 @@ window.__ModuleLoader__.load({
         return observed;
       }, [statuses, active]);
       const subscribe = React.useCallback(notify => {
-        const stops = questions.map(question => question.subscribe(notify));
+        const stops = questions.map(question => subscribeQuestion(question, notify));
         return () => { for (const stop of stops) stop?.(); };
       }, [questions]);
       const availability = React.useSyncExternalStore(subscribe, () => questions.map(questionCanAnswer).join(","));
@@ -2493,25 +2523,6 @@ window.__ModuleLoader__.load({
         allow: null,
         reject: null,
         always: null,
-        autoRejectSeconds: () => {
-          const deadline = pendingAutoReject(pending);
-          return deadline ? Math.max(0, Math.ceil(deadline.remainingMs / 1000)) : null;
-        },
-        holdAutoReject: () => {
-          const deadline = pendingAutoReject(pending);
-          if (!deadline) return false;
-          try {
-            deadline.hold();
-            return true;
-          } catch {
-            return false;
-          }
-        },
-        subscribeAutoReject: (notify) => {
-          if (!pending || typeof pending !== "object" || typeof pending.subscribe !== "function") return () => {};
-          const stop = pending.subscribe(() => notify());
-          return typeof stop === "function" ? stop : () => {};
-        },
       };
       if (!pending || typeof pending !== "object" || (pending.sessionId !== undefined && pending.sessionId !== id) ||
           Array.isArray(pending.review)) return base;
@@ -2579,6 +2590,7 @@ window.__ModuleLoader__.load({
             : null;
           return {
             ...base,
+            ...computerUseDeadline(pending, id),
             kind: "cua-approval",
             label: INTERACTION_LABELS.approval,
             headline,
@@ -2670,7 +2682,14 @@ window.__ModuleLoader__.load({
       }
       inflightInteractions.add(item.key);
       try {
+        const timed = item.autoRejectSeconds?.() != null;
+        if (timed) {
+          item.holdAutoReject();
+          if (!item.canAnswer()) return { ok: false, stale: true, message: t("该请求已失效或已在会话中处理") };
+        }
         await runner();
+        // DSH can still enforce expiry after its client accepts a local answer.
+        if (timed) return { ok: true, message: t("已提交决定，等待会话同步…") };
         const message = action === "alwaysReject" ? t("已设为始终拒绝") : action === "reject"
           ? t("已拒绝该操作")
           : action === "always"
@@ -2796,10 +2815,12 @@ window.__ModuleLoader__.load({
       const sessions = new Map((task.sessions || []).filter((session) => session?.id).map((session) => [session.id, session.title]));
       const primaryId = task.primarySessionId || task.sessionContext?.sessionId || sessions.keys().next().value;
       const context = task.sessionContext?.sessionId && task.sessionContext.sessionId !== primaryId ? null : task.sessionContext;
-      if (primaryId && !sessions.has(primaryId)) sessions.set(primaryId, task.sessionContext?.title);
+      if (primaryId && !sessions.has(primaryId)) sessions.set(primaryId, context?.title);
       const primary = primaryId ? statuses.get(primaryId) : null;
       const pendingSessions = [];
       const runningSessionIds = [];
+      const idleSessionIds = [];
+      const failedSessionIds = [];
       const scope = taskScopeLabel(task);
       for (const [id, title] of sessions) {
         const native = statuses.get(id);
@@ -2812,6 +2833,11 @@ window.__ModuleLoader__.load({
           }));
         } else if (native?.running === true) {
           runningSessionIds.push(id);
+        } else {
+          // DSH leaves running undefined until it has a baseline. An unread
+          // mark can be manual; only completionFailed is evidence of a result.
+          if (native?.running === false) idleSessionIds.push(id);
+          if (native?.completionFailed === true) failedSessionIds.push(id);
         }
       }
       return {
@@ -2819,8 +2845,10 @@ window.__ModuleLoader__.load({
         pendingSessions,
         runningSessions: runningSessionIds.length,
         runningSessionIds,
+        idleSessionIds,
+        failedSessionIds,
         sessionContext: primaryId
-          ? { ...context, sessionId: primaryId, title: context?.title || sessions.get(primaryId),
+          ? { ...context, sessionId: primaryId, title: context?.title || sessions.get(primaryId), estimated: false,
               isLive: primary?.running === true && !primary?.pendingInteraction }
           : task.sessionContext,
       };
@@ -2933,169 +2961,67 @@ window.__ModuleLoader__.load({
       return ["session_goal", "session_todos"].includes(task.completionBasis) ? t("会话已完成，未经人工验收") : "";
     }
 
-    const SESSION_STATE_RANK = Object.freeze({
-      pending: 0,
-      running: 1,
-      estimated: 2,
-      error: 3,
-      interrupted: 4,
-      archived: 5,
-      idle: 6,
-    });
+    // Activity can come from any linked session. A quiet supporting session (even
+    // an archived one) must not replace the primary session's own last-turn state.
+    const SESSION_STATE_RANK = Object.freeze({ pending: 0, running: 1, estimated: 2, error: 3 });
 
-    // Single source of truth for a task's live session dimension across cards,
-    // list/attention rows, floating panel, and the task drawer. Pass options.sessionId
-    // to inspect one specific linked session (e.g. the drawer's primary session row).
     function sessionLiveState(task, host, options = null) {
-      if (!task || typeof task !== "object") return { kind: "none", label: "", tooltip: "", count: 0, sessions: [] };
-      const targetSessionId = options?.sessionId ? String(options.sessionId) : "";
-      const rawSessions = Array.isArray(task.sessions) ? task.sessions.filter((item) => item?.id) : [];
-      const primaryId = String(task.primarySessionId || task.sessionContext?.sessionId || rawSessions[0]?.id || "");
-      const sessionMap = new Map();
-      if (primaryId) {
-        const matched = rawSessions.find((item) => item.id === primaryId);
-        sessionMap.set(primaryId, String(matched?.title || (task.sessionContext?.sessionId === primaryId || !task.sessionContext?.sessionId ? task.sessionContext?.title : "") || ""));
-      }
-      for (const item of rawSessions) {
-        if (!sessionMap.has(item.id)) sessionMap.set(item.id, String(item.title || ""));
-      }
-      const pendingList = Array.isArray(task.pendingSessions) ? task.pendingSessions.filter(Boolean) : [];
-      const pendingById = new Map();
-      for (const item of pendingList) {
-        if (item.id && !pendingById.has(item.id)) pendingById.set(item.id, item);
-        if (item.id && !sessionMap.has(item.id)) sessionMap.set(item.id, String(item.title || ""));
-      }
-      const hasRunningIds = Array.isArray(task.runningSessionIds);
-      const runningSet = new Set(hasRunningIds ? task.runningSessionIds.filter(Boolean) : []);
-      for (const id of runningSet) {
-        if (!sessionMap.has(id)) sessionMap.set(id, "");
-      }
-      if (targetSessionId && !sessionMap.has(targetSessionId)) {
-        sessionMap.set(targetSessionId, String(task.sessionContext?.sessionId === targetSessionId ? task.sessionContext?.title || "" : ""));
+      const sessions = Array.isArray(task?.sessions) ? task.sessions.filter(item => item?.id) : [];
+      const primaryId = task?.primarySessionId || task?.sessionContext?.sessionId || sessions[0]?.id;
+      const context = !task?.sessionContext?.sessionId || task.sessionContext.sessionId === primaryId ? task?.sessionContext : null;
+      const links = new Map();
+      if (primaryId) links.set(primaryId, context?.title || "");
+      for (const { id, title } of sessions) links.set(id, title || links.get(id) || "");
+      if (!links.size) {
+        // External tools have no DSH channel. Suppress their badge entirely.
+        return { kind: task?.externalRefs?.length ? "unknown" : "none", label: "", tooltip: "", count: 0, sessions: [] };
       }
 
-      const contextMatchesPrimary = Boolean(
-        task.sessionContext && (!primaryId || !task.sessionContext.sessionId || task.sessionContext.sessionId === primaryId),
-      );
-      const primaryTurnEnd = contextMatchesPrimary ? (task.sessionContext.lastTurnEnd || null) : null;
-      const primaryEstimated = Boolean(contextMatchesPrimary && task.sessionContext.isLive && task.sessionContext.estimated);
-      const primaryLive = Boolean(contextMatchesPrimary && task.sessionContext.isLive && !task.sessionContext.estimated);
-      const hasSignalOnly = Boolean(!targetSessionId && (pendingList.length || Number(task.runningSessions) > 0 || primaryLive || primaryEstimated || primaryTurnEnd));
-
-      if (sessionMap.size === 0 && !hasSignalOnly) {
-        const isExternalOnly = Array.isArray(task.externalRefs) && task.externalRefs.length > 0;
-        return { kind: isExternalOnly ? "unknown" : "none", label: "", tooltip: "", count: 0, sessions: [] };
-      }
-
-      const pendingPriority = (item) => (typeof INTERACTION_PRIORITY === "object" && INTERACTION_PRIORITY && Object.hasOwn(INTERACTION_PRIORITY, item?.kind)
-        ? INTERACTION_PRIORITY[item.kind] : 9);
-      const entries = [];
-      const inspectList = targetSessionId ? [[targetSessionId, sessionMap.get(targetSessionId) || ""]] : [...sessionMap.entries()];
-      for (const [id, title] of inspectList) {
-        const isPrimary = Boolean(primaryId && id === primaryId);
-        const pending = pendingById.get(id);
-        const isRunning = runningSet.has(id) || (isPrimary && primaryLive && !hasRunningIds);
-        const nativeArchived = (typeof archiveSessionState === "function" ? archiveSessionState(host, id) : "unknown") === "archived";
-        if (pending) {
-          entries.push({ id, title, kind: "pending", label: pending.label || t("待你处理"), priority: pendingPriority(pending) });
-        } else if (isRunning) {
-          entries.push({ id, title, kind: "running", label: t("会话运行中") });
-        } else if (nativeArchived) {
-          entries.push({ id, title, kind: "archived", label: t("会话已归档") });
-        } else if (isPrimary && primaryEstimated) {
-          entries.push({ id, title, kind: "estimated", label: t("可能运行中") });
-        } else if (isPrimary && primaryTurnEnd === "error") {
-          entries.push({ id, title, kind: "error", label: t("上一轮出错") });
-        } else if (isPrimary && (primaryTurnEnd === "interrupted" || primaryTurnEnd === "aborted")) {
-          entries.push({ id, title, kind: "interrupted", label: t("上一轮中断") });
-        } else {
-          entries.push({
-            id,
-            title,
-            kind: "idle",
-            label: isPrimary && primaryTurnEnd === "completed" ? t("空闲 · 上一轮已完成") : t("会话空闲"),
-          });
+      const pending = new Map((task.pendingSessions || []).filter(item => item?.id).map(item => [item.id, item]));
+      const running = new Set(task.runningSessionIds || []);
+      const idle = new Set(task.idleSessionIds || []);
+      const failed = new Set(task.failedSessionIds || []);
+      const liveChannel = Array.isArray(task.runningSessionIds);
+      const inspect = (id, title) => {
+        const row = (kind, label) => ({ id, title, kind, label });
+        const request = pending.get(id);
+        if (request) {
+          const priority = typeof INTERACTION_PRIORITY === "object" && Object.hasOwn(INTERACTION_PRIORITY, request.kind)
+            ? INTERACTION_PRIORITY[request.kind] : 9;
+          return { ...row("pending", request.label || t("待你处理")), priority };
         }
-      }
-
-      if (entries.length === 0) {
-        if (pendingList.length) {
-          entries.push({ id: "", title: String(pendingList[0].title || ""), kind: "pending", label: pendingList[0].label || t("待你处理"), priority: pendingPriority(pendingList[0]) });
-        } else if (Number(task.runningSessions) > 0 || primaryLive) {
-          entries.push({ id: "", title: String(task.sessionContext?.title || ""), kind: "running", label: t("会话运行中") });
-        } else if (primaryEstimated) {
-          entries.push({ id: "", title: String(task.sessionContext?.title || ""), kind: "estimated", label: t("可能运行中") });
-        } else if (primaryTurnEnd === "error") {
-          entries.push({ id: "", title: String(task.sessionContext?.title || ""), kind: "error", label: t("上一轮出错") });
-        } else if (primaryTurnEnd === "interrupted" || primaryTurnEnd === "aborted") {
-          entries.push({ id: "", title: String(task.sessionContext?.title || ""), kind: "interrupted", label: t("上一轮中断") });
-        } else {
-          entries.push({
-            id: "",
-            title: String(task.sessionContext?.title || ""),
-            kind: "idle",
-            label: primaryTurnEnd === "completed" ? t("空闲 · 上一轮已完成") : t("会话空闲"),
-          });
+        const snapshot = id === primaryId ? context : null;
+        if (running.has(id) || (!liveChannel && snapshot?.isLive && !snapshot.estimated)) return row("running", t("会话运行中"));
+        if (typeof archiveSessionState === "function" && archiveSessionState(host, id) === "archived") return row("archived", t("会话已归档"));
+        if (failed.has(id)) return row("error", t("上一轮出错"));
+        // Missing status does not establish inactivity or deletion. Do not let
+        // an old scan make an unavailable linked session look finished.
+        if (liveChannel && !idle.has(id)) return row("unknown", t("会话状态未知"));
+        if (!liveChannel && snapshot?.isLive && snapshot.estimated) return row("estimated", t("可能运行中"));
+        // A follow-up can arrive after the recorded turn end and before a new
+        // turn starts. Its result is not the previous turn's result.
+        switch (snapshot?.pendingUserSeq > 0 ? null : snapshot?.lastTurnEnd) {
+          case "error": return row("error", t("上一轮出错"));
+          case "interrupted":
+          case "aborted": return row("interrupted", t("上一轮中断"));
+          case "completed": return row("completed", t("上一轮已完成"));
+          default: return idle.has(id) ? row("idle", t("会话空闲")) : row("unknown", t("会话状态未知"));
         }
-      }
+      };
 
-      entries.sort((first, second) => (SESSION_STATE_RANK[first.kind] ?? 9) - (SESSION_STATE_RANK[second.kind] ?? 9)
-        || (first.priority ?? 9) - (second.priority ?? 9));
-
-      const pendingCount = targetSessionId
-        ? entries.filter((item) => item.kind === "pending").length
-        : Math.max(entries.filter((item) => item.kind === "pending").length, pendingList.length);
-      const runningCount = targetSessionId
-        ? entries.filter((item) => item.kind === "running").length
-        : Math.max(entries.filter((item) => item.kind === "running").length, Number(task.runningSessions) || 0);
-      const primaryEntry = primaryId ? entries.find((item) => item.id === primaryId) : null;
-      const allArchived = entries.length > 0 && entries.every((item) => item.kind === "archived");
-
-      let kind = "idle";
-      let count = entries.length;
-      let label = t("会话空闲");
-
-      if (pendingCount > 0) {
-        kind = "pending";
-        count = pendingCount;
-        label = count > 1 ? t("{0} 个会话待处理", [count]) : (entries[0]?.label || pendingList[0]?.label || t("待你处理"));
-      } else if (runningCount > 0) {
-        kind = "running";
-        count = runningCount;
-        label = count > 1 ? t("{0} 个会话运行中", [count]) : t("会话运行中");
-      } else if (entries[0]?.kind === "estimated") {
-        kind = "estimated";
-        count = 1;
-        label = t("可能运行中");
-      } else if (entries[0]?.kind === "error") {
-        kind = "error";
-        count = 1;
-        label = t("上一轮出错");
-      } else if (entries[0]?.kind === "interrupted") {
-        kind = "interrupted";
-        count = 1;
-        label = t("上一轮中断");
-      } else if (primaryEntry?.kind === "archived" || allArchived) {
-        kind = "archived";
-        count = entries.filter((item) => item.kind === "archived").length || 1;
-        label = t("会话已归档");
-      } else {
-        kind = "idle";
-        count = entries.length;
-        label = t("会话空闲");
-      }
-
+      const target = options?.sessionId;
+      const entries = target ? [inspect(target, links.get(target) || "")] : Array.from(links, ([id, title]) => inspect(id, title));
+      // Stable sorting preserves the primary session first for all quiet states.
+      entries.sort((a, b) => (SESSION_STATE_RANK[a.kind] ?? 4) - (SESSION_STATE_RANK[b.kind] ?? 4)
+        || (a.priority ?? 9) - (b.priority ?? 9));
+      const first = entries[0], kind = first.kind;
+      const count = entries.filter(item => item.kind === kind).length;
+      const label = count > 1 && kind === "pending" ? t("{0} 个会话待处理", [count])
+        : count > 1 && kind === "running" ? t("{0} 个会话运行中", [count]) : first.label;
       const headline = kind === "estimated" ? t("可能运行中（推测，宿主未提供实时状态）") : label;
-      let tooltip = headline;
-      if (entries.length > 1) {
-        const lines = entries.map((item) => [item.label, item.title].filter(Boolean).join(" · "));
-        tooltip = [headline, ...lines].join("\n");
-      } else if (entries.length === 1) {
-        const single = entries[0];
-        const baseText = kind === "estimated" ? headline : (single.label || label);
-        tooltip = [baseText, single.title].filter(Boolean).join(" · ");
-      }
-
+      const tooltip = entries.length === 1
+        ? [headline, first.title].filter(Boolean).join(" · ")
+        : [headline, ...entries.map(item => [item.label, item.title].filter(Boolean).join(" · "))].join("\n");
       return { kind, label, tooltip, count, sessions: entries };
     }
 
@@ -4830,7 +4756,7 @@ body[data-ds-dark-theme] .sk-btn-primary-v3:hover{background:var(--sk-primary-ho
 .sk-collection-pager{position:sticky;top:0;z-index:1;background:var(--sk-bg);margin-block-end:6px}
 .sk-task-list{list-style:none;margin:0;padding:0;display:grid;gap:6px}
 .sk-task-row{display:flex;align-items:center;gap:8px;padding:5px 8px 5px calc(8px + var(--sk-depth,0) * 13px);border:1px solid var(--sk-line);border-radius:8px;background:var(--sk-surface)}
-.sk-task-row-main{flex:1;min-width:0;display:grid;gap:4px;padding:6px;text-align:start;background:none;border:0;border-radius:6px;color:var(--sk-ink);font:inherit}
+.sk-task-row-main{flex:1;min-width:0;display:grid;grid-template-columns:minmax(0,1fr);gap:4px;padding:6px;text-align:start;background:none;border:0;border-radius:6px;color:var(--sk-ink);font:inherit}
 button.sk-task-row-main{cursor:pointer}
 .sk-task-row-title{display:flex;gap:7px;align-items:center;font-size:13px;font-weight:500;overflow-wrap:anywhere}
 .sk-task-row-summary,.sk-task-row-meta{font-size:12px;color:var(--sk-ink-3);overflow-wrap:anywhere}
@@ -4925,21 +4851,19 @@ button.sk-task-row-main{cursor:pointer}
 .sk-run-label::before{content:"";width:6px;height:6px;flex:none;border-radius:50%;background:var(--sk-green)}
 .sk-run-label:not(.is-estimated)::before{animation:skPulse 1.8s ease-in-out infinite}
 .sk-run-label.is-estimated::before{background:var(--sk-ink-4)}
-.sk-session-badge{display:inline-flex;align-items:center;gap:3px;flex:none;line-height:1;vertical-align:middle;color:var(--sk-ink-4)}
+.sk-session-badge{display:inline-flex;align-items:center;gap:3px;flex:none;line-height:1;vertical-align:middle;color:var(--sk-ink-3)}
 .sk-session-badge-icon{display:block;flex:none}
 .sk-session-badge-halo{opacity:.24}
 .sk-session-badge-count{font-size:10px;font-weight:600;line-height:1;font-variant-numeric:tabular-nums}
-.sk-session-badge-text{font-size:11px;line-height:1.2;color:var(--sk-ink-2);white-space:nowrap}
+.sk-session-badge-text{min-width:0;font-size:11px;line-height:1.2;color:var(--sk-ink-2);white-space:normal;overflow-wrap:anywhere}
 .sk-session-badge.is-pending{color:var(--sk-amber)}
 .sk-session-badge.is-running{color:var(--sk-green)}
 .sk-session-badge.is-running .sk-session-badge-icon{animation:skPulse 1.8s ease-in-out infinite}
-.sk-session-badge.is-estimated{color:var(--sk-ink-4)}
 .sk-session-badge.is-error{color:var(--sk-red)}
 .sk-session-badge.is-interrupted{color:var(--sk-amber)}
-.sk-session-badge.is-archived,.sk-session-badge.is-idle{color:var(--sk-ink-4);opacity:.72}
 .sk-card-v3-head .sk-session-badge{margin-top:2px}
 .sk-float-row-head .sk-session-badge{margin-inline-start:auto;align-self:flex-start;margin-top:2px}
-.sk-task-row-meta>.sk-session-badge{margin-inline-end:8px;vertical-align:-2px}
+.sk-task-row-meta>.sk-session-badge{max-width:calc(100% - 8px);margin-inline-end:8px;vertical-align:middle}
 .sk-page.is-side.sk-tier-narrow .sk-card-v3-head .sk-session-badge{margin-top:1px}
 .sk-card-planning,.sk-task-plan-line{display:flex;align-items:center;flex-wrap:wrap;gap:5px 10px;color:var(--sk-ink-2);font-size:11px}
 .sk-planning-fields{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
@@ -5531,6 +5455,14 @@ button.sk-pin-open::after{content:"";position:absolute;inset:0}
 .sk-tier-narrow .sk-row-due-quick{flex-direction:column;align-items:stretch}
 .sk-tier-narrow .sk-row-due-quick .sk-text{min-height:32px}
 .sk-row-due-quick .sk-text:is(:hover,:focus-visible){background:var(--sk-hover);color:var(--sk-ink);text-decoration:none}
+/* The pane can shrink a frame before the board tier catches up. Reserve a
+   separate line for both date actions based on the list's actual width. */
+.sk-task-list:has(.sk-row-due-quick){container:sk-dates / inline-size}
+@container sk-dates (max-width:420px){
+  .sk-task-row:has(.sk-row-due-quick){display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:start;gap:4px}
+  .sk-task-row>.sk-row-due-quick{grid-column:1/-1;grid-row:2;flex-direction:row;align-items:stretch}
+  .sk-row-due-quick .sk-text{flex:1;min-width:0;min-height:32px;white-space:normal;overflow-wrap:anywhere}
+}
 /* 产出视图文件归属信息 */
 .sk-artifact-task-ref{font-size:11px;color:var(--sk-ink-3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:240px}
 /* 抽屉原位即点即改属性条、锁定标识与上下切换 */
@@ -6489,15 +6421,22 @@ button.sk-pin-open::after{content:"";position:absolute;inset:0}
           return h("svg", svgProps,
             h("rect", { x: 2, y: 2.5, width: 10, height: 2.5, rx: 0.8, fill: "none", stroke: "currentColor", strokeWidth: 1.3 }),
             h("path", { d: "M3 5v5.8a1 1 0 0 0 1 1h6a1 1 0 0 0 1-1V5M5.6 7.8h2.8", fill: "none", stroke: "currentColor", strokeWidth: 1.3, strokeLinecap: "round", strokeLinejoin: "round" }));
+        case "completed":
+          return h("svg", svgProps,
+            h("circle", { cx: 7, cy: 7, r: 5.5, fill: "none", stroke: "currentColor", strokeWidth: 1.3 }),
+            h("path", { d: "M4.4 7.1 6.2 9 9.7 5.2", fill: "none", stroke: "currentColor", strokeWidth: 1.4, strokeLinecap: "round", strokeLinejoin: "round" }));
+        case "unknown":
+          return h("svg", svgProps,
+            h("path", { d: "M4.7 4.6a2.3 2.3 0 1 1 3.5 2Q7 7.3 7 8.2", fill: "none", stroke: "currentColor", strokeWidth: 1.5, strokeLinecap: "round" }),
+            h("circle", { cx: 7, cy: 11, r: 0.9, fill: "currentColor" }));
         default:
           return h("svg", svgProps,
             h("circle", { cx: 7, cy: 7, r: 3.4, fill: "none", stroke: "currentColor", strokeWidth: 1.5 }));
       }
     }
 
-    function SessionStateBadge({ state, showLabel = false, showIdle = false, className = "" }) {
-      if (!state || state.kind === "none" || state.kind === "unknown") return null;
-      if (state.kind === "idle" && !showIdle) return null;
+    function SessionStateBadge({ state, showLabel = false, className = "" }) {
+      if (!state?.label) return null;
       const count = (state.kind === "running" || state.kind === "pending") && state.count > 1 && !showLabel
         ? (state.count > 9 ? "9+" : String(state.count))
         : "";
@@ -7206,7 +7145,7 @@ button.sk-pin-open::after{content:"";position:absolute;inset:0}
         : (!done ? task.nextSteps?.[0] : null);
       const running = taskRunningLabel(task);
       const sessionState = sessionLiveState(task, host);
-      const sessionLabel = !["none", "unknown", "idle"].includes(sessionState.kind) ? sessionState.label : "";
+      const sessionLabel = sessionState.label;
       const actionablePending = (task.pendingSessions || []).filter((item) => item?.canAct && item.canAnswer?.());
       const firstApproval = actionablePending[0] || null;
       const readyToAccept = !firstApproval && awaitsAcceptance(task, signal, primaryArtifact);
@@ -8398,7 +8337,7 @@ button.sk-pin-open::after{content:"";position:absolute;inset:0}
       return h(React.Fragment, null,
         (task.sessions || []).map((entry) => h("div", { className: "sk-management-row", key: entry.id },
           h("span", { className: "sk-management-session" },
-            SessionStateBadge({ state: sessionLiveState(task, host, { sessionId: entry.id }), showIdle: true }),
+            SessionStateBadge({ state: sessionLiveState(task, host, { sessionId: entry.id }) }),
             h("span", null, entry.title || entry.id, entry.id === task.primarySessionId ? t(" · 主会话") : "", entry.continuedAt ? t(" · 续做") : "")),
           archiveSessionState(host, entry.id) === "archived" && reviewArchivedSession ?
             h("span", { className:"sk-inline-actions" }, h("small", null, t("DSH 会话已归档")),
@@ -8496,31 +8435,31 @@ button.sk-pin-open::after{content:"";position:absolute;inset:0}
           h("button", { className: "sk-btn", type: "button", "aria-label": t("打开会话：{0}（{1}）", [title, label]), onClick: () => openSession(id) }, t("打开会话")))));
     }
 
-    /** Follow only the deadline of the pending question this card represents. */
-    function useAutoRejectSeconds(item) {
-      const subscribe = React.useCallback(
-        (notify) => (typeof item.subscribeAutoReject === "function" ? item.subscribeAutoReject(notify) : () => {}),
-        [item.key, item.subscribeAutoReject],
-      );
-      const read = React.useCallback(
-        () => (typeof item.autoRejectSeconds === "function" ? item.autoRejectSeconds() : null),
-        [item.key, item.autoRejectSeconds],
-      );
-      return React.useSyncExternalStore(subscribe, read);
-    }
+    const noDeadlineSubscription = () => () => {};
+    const noDeadline = () => null;
 
     /**
      * Inline informed-approval card for one session's pending interaction.
      * Always shows tool name, reason, and live command/plan detail when available,
      * keeps "Open session" as a safe escape hatch, and settles through DSH's own carrier.
      */
-    function PendingInteractionCard({ item, openSession, pushToast, onSettled, compact = false, showContext = false }) {
+    function PendingInteractionCard({ item, openSession, pushToast, onSettled, compact = false, showContext = false, selectedForReview = false }) {
       const [busyAction, setBusyAction] = React.useState("");
       const [settled, setSettled] = React.useState(false);
       const [errorText, setErrorText] = React.useState("");
       const [openedPlan, setOpenedPlan] = React.useState(null);
       const [remembered, setRemembered] = React.useState(null);
-      const autoRejectSeconds = useAutoRejectSeconds(item);
+      const autoRejectSeconds = React.useSyncExternalStore(
+        item.subscribeAutoReject || noDeadlineSubscription, item.autoRejectSeconds || noDeadline,
+      );
+      // A user may start reading before the asynchronous countdown stream opens.
+      // Remember that gesture for the first frame only, never for a replacement.
+      const awaitingTimer = React.useRef(selectedForReview && autoRejectSeconds === null ? item.key : null);
+      React.useEffect(() => {
+        if (autoRejectSeconds === null || awaitingTimer.current !== item.key) return;
+        awaitingTimer.current = null;
+        item.holdAutoReject?.();
+      }, [autoRejectSeconds, item.key, item.holdAutoReject]);
       const planOpen = Boolean(item.planMarkdown && openedPlan?.key === item.key && openedPlan.text === item.planMarkdown);
       const remember = Boolean(item.alwaysReject && remembered?.key === item.key && remembered.subject === item.subject?.name);
       const needsToolCall = item.kind === "approval";
@@ -8557,12 +8496,13 @@ button.sk-pin-open::after{content:"";position:absolute;inset:0}
         if (typeof pushToast === "function") pushToast(text, tone);
       };
       const holdAutoReject = () => {
-        if (typeof item.holdAutoReject === "function") item.holdAutoReject();
+        if (!liveAnswerable || !item.holdAutoReject) return;
+        awaitingTimer.current = autoRejectSeconds === null ? item.key : null;
+        item.holdAutoReject();
       };
 
       const act = async (action) => {
         if (busyAction || settled || (action !== "reject" && action !== "alwaysReject" && !canApprove)) return;
-        holdAutoReject();
         setBusyAction(action);
         setErrorText("");
         const result = await settleInteraction(item, action);
@@ -8690,6 +8630,7 @@ button.sk-pin-open::after{content:"";position:absolute;inset:0}
       const dialogRef = React.useRef(null);
       const titleId = React.useId();
       const [activeKey, setActiveKey] = React.useState(() => initialKey || items[0]?.key || "");
+      const reviewedKey = React.useRef(activeKey);
       useDialogFocus(dialogRef, onClose, returnFocus);
       useBodyScrollLock(dialogRef);
       React.useEffect(() => {
@@ -8698,6 +8639,7 @@ button.sk-pin-open::after{content:"";position:absolute;inset:0}
           return;
         }
         if (!items.some((item) => item.key === activeKey)) {
+          reviewedKey.current = null;
           setActiveKey(items[0].key);
         }
       }, [items, activeKey, onClose]);
@@ -8706,7 +8648,11 @@ button.sk-pin-open::after{content:"";position:absolute;inset:0}
       const current = items[currentIndex] || items[0];
       const step = (delta) => {
         const next = items[(currentIndex + delta + items.length) % items.length];
-        if (next) setActiveKey(next.key);
+        if (!next) return;
+        // The pager keeps focus. A keyboard selection won't focus the new card.
+        reviewedKey.current = next.key;
+        next.holdAutoReject?.();
+        setActiveKey(next.key);
       };
       return h("div", {
         className: "sk-modal-mask",
@@ -8735,6 +8681,7 @@ button.sk-pin-open::after{content:"";position:absolute;inset:0}
             h(PendingInteractionCard, {
               key: current.key,
               item: current,
+              selectedForReview: reviewedKey.current === current.key,
               openSession: async (sid) => {
                 const origin = dialogRef.current, entry = origin?.querySelector(".sk-modal-body > *");
                 const opened = await openSession(sid);
@@ -8867,7 +8814,10 @@ button.sk-pin-open::after{content:"";position:absolute;inset:0}
         try { return typeof host?.nativeArchiveRevision === "function" ? host.nativeArchiveRevision() : null; }
         catch { return null; }
       };
-      const last = React.useRef(read());
+      // Sorting the archive registry on every card edit or timer tick is costly.
+      // Only read its revision on mount, activation and actual workspace events.
+      const last = React.useRef();
+      if (last.current === undefined) last.current = active ? read() : null;
       const [, bump] = React.useState(0);
       React.useEffect(() => {
         if (!active || typeof host?.watchNativeArchive !== "function") return;
@@ -8882,8 +8832,9 @@ button.sk-pin-open::after{content:"";position:absolute;inset:0}
             bump((n) => n + 1);
           }
         };
+        const stop = host.watchNativeArchive(() => sync(true));
         sync(false);
-        return host.watchNativeArchive(() => sync(true));
+        return stop;
       }, [active, host?.watchNativeArchive, host?.nativeArchiveRevision]);
     }
     function reviewedNativeLink(task, id) {
@@ -10286,7 +10237,7 @@ button.sk-pin-open::after{content:"";position:absolute;inset:0}
                 "div",
                 { className: "sk-session-line" },
                 h(Icon, { name: "chat", size: 14, className: "sk-session-icon" }),
-                SessionStateBadge({ state: sessionState, showIdle: true }),
+                SessionStateBadge({ state: sessionState }),
                 h("span", { className: "sk-session-title", title: session.title }, session.title),
               ),
               h(
@@ -14402,7 +14353,9 @@ button.sk-pin-open::after{content:"";position:absolute;inset:0}
             const sessionState = sessionLiveState(task, host);
             const running = taskRunningLabel(task);
             const progressLabel = taskProgressLabel(task);
-            const detail = selected === "running" ? [sessionState.label || running]
+            // One linked session may be waiting while others are still running.
+            // Keep the running count even when the badge prioritizes the request.
+            const detail = selected === "running" ? [running]
               : selected === "recent" ? [STATUS_META[status].label, running || signal?.label, progressLabel === t("进度未知") ? "" : progressLabel, relTime(taskActivityAt(task))]
               : [signal?.label, deliverable?.name || signal?.text, at ? relTime(at) : ""];
             return h("article", { key: task.id, className: "sk-float-row" },
@@ -18084,10 +18037,17 @@ button.sk-pin-open::after{content:"";position:absolute;inset:0}
         if (!ids) return "unknown";
         return ids.includes(id) ? "archived" : "active"; // "active" means not archived; not a claim about running work.
       }
+      let previousArchiveIds = [], archiveRevision = "ready:";
       function nativeArchiveRevision() {
         const ids = nativeArchiveIds();
         if (!ids) return "unknown";
-        return "ready:" + (ids.length > 1 ? [...ids].sort().join("\0") : ids.join(""));
+        // Compare values against our own copy. A host can mutate one list in
+        // place, or allocate fresh equivalent arrays on unrelated workspace ticks.
+        if (ids.length !== previousArchiveIds.length || previousArchiveIds.some((id, index) => id !== ids[index])) {
+          previousArchiveIds = [...ids];
+          archiveRevision = "ready:" + (ids.length ? JSON.stringify([...new Set(ids)].sort()) : "");
+        }
+        return archiveRevision;
       }
       function archiveError(error) {
         // The archive error carries rpcError; rc.5 wraps an unarchive refusal in

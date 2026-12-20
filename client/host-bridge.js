@@ -155,10 +155,17 @@ function apply(ctx) {
     if (!ids) return "unknown";
     return ids.includes(id) ? "archived" : "active"; // "active" means not archived; not a claim about running work.
   }
+  let previousArchiveIds = [], archiveRevision = "ready:";
   function nativeArchiveRevision() {
     const ids = nativeArchiveIds();
     if (!ids) return "unknown";
-    return "ready:" + (ids.length > 1 ? [...ids].sort().join("\0") : ids.join(""));
+    // Compare values against our own copy. A host can mutate one list in
+    // place, or allocate fresh equivalent arrays on unrelated workspace ticks.
+    if (ids.length !== previousArchiveIds.length || previousArchiveIds.some((id, index) => id !== ids[index])) {
+      previousArchiveIds = [...ids];
+      archiveRevision = "ready:" + (ids.length ? JSON.stringify([...new Set(ids)].sort()) : "");
+    }
+    return archiveRevision;
   }
   function archiveError(error) {
     // The archive error carries rpcError; rc.5 wraps an unarchive refusal in

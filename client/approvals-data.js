@@ -13,7 +13,7 @@ function interactionKey(pending, sessionId, kind) {
   const key = typeof pending?.key === "string" ? pending.key : "";
   const call = pending?.callId || pending?.review?.callId || pending?.questions?.[0]?.intent?.callId;
   let fallback = null;
-  if (pending && typeof pending === "object" && (kind === "approval" || (!key && !call) || pending.questions?.[0]?.intent?.remember)) {
+  if (pending && typeof pending === "object" && (kind === "approval" || (!key && !call) || pending.questions?.[0]?.intent?.kind === "approval")) {
     if (!requestInstances.has(pending)) requestInstances.set(pending, ++nextRequestInstance);
     fallback = requestInstances.get(pending);
   }
@@ -66,32 +66,61 @@ function planSummaryOf(markdown) {
   return { title: clip(title, 120), description: clip(rest.join(" "), 180) };
 }
 
-function questionCanAnswer(pending) {
-  if (!pending || typeof pending.answer !== "function" || Array.isArray(pending.review) || pending.answerable === false) return false;
-  if (typeof pending.snapshot === "function") {
-    try {
-      const snap = pending.snapshot();
-      return Boolean((snap?.channel === "waterfall" || snap?.channel === "rpc") && !snap.closed);
-    } catch {
-      return false;
-    }
-  }
-  return true;
-}
-
-// DSH 0.3.0-rc.3 lets a blocking question carry a Host-enforced deadline. The
-// snapshot also exposes `hold()`: calling it while the user is reading or
-// acting on the card disables expiry without answering. Older hosts and plain
-// carriers omit autoReject, so every helper stays optional.
-function pendingAutoReject(pending) {
-  if (!pending || typeof pending !== "object" || typeof pending.snapshot !== "function") return null;
+function openQuestionSnapshot(pending) {
   try {
-    const autoReject = pending.snapshot()?.autoReject;
-    return autoReject && Number.isFinite(autoReject.remainingMs) && typeof autoReject.hold === "function"
-      ? autoReject : null;
+    const snap = pending.snapshot();
+    if (!snap || snap.closed || (snap.channel !== "waterfall" && snap.channel !== "rpc")) return null;
+    // The expiry frame can arrive before DSH withdraws the answer channel.
+    if (snap.autoReject && (!Number.isFinite(snap.autoReject.remainingMs) || snap.autoReject.remainingMs <= 0)) return null;
+    return snap;
   } catch {
     return null;
   }
+}
+
+function questionCanAnswer(pending) {
+  if (!pending || typeof pending.answer !== "function" || Array.isArray(pending.review) || pending.answerable === false) return false;
+  return typeof pending.snapshot !== "function" || Boolean(openQuestionSnapshot(pending));
+}
+
+function subscribeQuestion(pending, notify) {
+  try {
+    const stop = pending.subscribe?.(notify);
+    if (typeof stop === "function") return stop;
+  } catch {
+    // An optional host service may already be disposed during a profile reload.
+  }
+  return () => {};
+}
+
+// Only expose this on validated computer-use decisions. Holding permanently
+// cancels expiry across windows, including for ordinary read-only notices.
+function computerUseDeadline(pending, sessionId) {
+  const read = () => {
+    if ((pending.sessionId !== undefined && pending.sessionId !== sessionId) ||
+        typeof pending.answer !== "function" || pending.answerable === false || Array.isArray(pending.review) ||
+        typeof pending.snapshot !== "function") return null;
+    const timer = openQuestionSnapshot(pending)?.autoReject;
+    return typeof timer?.hold === "function" ? timer : null;
+  };
+  return {
+    autoRejectSeconds: () => {
+      const deadline = read();
+      return deadline ? Math.ceil(deadline.remainingMs / 1000) : null;
+    },
+    holdAutoReject: () => {
+      const deadline = read();
+      if (!deadline) return false;
+      try {
+        deadline.hold();
+        return true;
+      } catch {
+        return false;
+      }
+    },
+    // The first timer frame may arrive after the question becomes answerable.
+    subscribeAutoReject: notify => questionCanAnswer(pending) ? subscribeQuestion(pending, notify) : () => {},
+  };
 }
 
 // PendingQuestion can gain or lose its answer channel without a new
@@ -107,7 +136,7 @@ function useQuestionUpdates(statuses, active = true) {
     return observed;
   }, [statuses, active]);
   const subscribe = React.useCallback(notify => {
-    const stops = questions.map(question => question.subscribe(notify));
+    const stops = questions.map(question => subscribeQuestion(question, notify));
     return () => { for (const stop of stops) stop?.(); };
   }, [questions]);
   const availability = React.useSyncExternalStore(subscribe, () => questions.map(questionCanAnswer).join(","));
@@ -213,25 +242,6 @@ function describePendingInteraction(pending, sessionId, title, extra = {}) {
     allow: null,
     reject: null,
     always: null,
-    autoRejectSeconds: () => {
-      const deadline = pendingAutoReject(pending);
-      return deadline ? Math.max(0, Math.ceil(deadline.remainingMs / 1000)) : null;
-    },
-    holdAutoReject: () => {
-      const deadline = pendingAutoReject(pending);
-      if (!deadline) return false;
-      try {
-        deadline.hold();
-        return true;
-      } catch {
-        return false;
-      }
-    },
-    subscribeAutoReject: (notify) => {
-      if (!pending || typeof pending !== "object" || typeof pending.subscribe !== "function") return () => {};
-      const stop = pending.subscribe(() => notify());
-      return typeof stop === "function" ? stop : () => {};
-    },
   };
   if (!pending || typeof pending !== "object" || (pending.sessionId !== undefined && pending.sessionId !== id) ||
       Array.isArray(pending.review)) return base;
@@ -299,6 +309,7 @@ function describePendingInteraction(pending, sessionId, title, extra = {}) {
         : null;
       return {
         ...base,
+        ...computerUseDeadline(pending, id),
         kind: "cua-approval",
         label: INTERACTION_LABELS.approval,
         headline,
@@ -390,7 +401,14 @@ async function settleInteraction(item, action) {
   }
   inflightInteractions.add(item.key);
   try {
+    const timed = item.autoRejectSeconds?.() != null;
+    if (timed) {
+      item.holdAutoReject();
+      if (!item.canAnswer()) return { ok: false, stale: true, message: t("该请求已失效或已在会话中处理") };
+    }
     await runner();
+    // DSH can still enforce expiry after its client accepts a local answer.
+    if (timed) return { ok: true, message: t("已提交决定，等待会话同步…") };
     const message = action === "alwaysReject" ? t("已设为始终拒绝") : action === "reject"
       ? t("已拒绝该操作")
       : action === "always"

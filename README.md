@@ -44,7 +44,8 @@ Super Kanban 把 DeepSeek Harness（DSH）会话整理成任务卡，集中查�
 
 - **自动整理任务** · 增量扫描提取任务目标、进展、阻塞和交付物，用来创建或更新任务卡。同一任务可关联多条会话。开启自动扫描后，会话轮次结束可提前触发更新。
 - **固定状态** · 已判对的任务可一键固定，手动改列也会自动固定。进度可以单独保护。会话说明验证未完成时，清单全勾也会提示待验证。[怎样修正判断](https://github.com/topmindspace/dsh-super-kanban/blob/main/docs/WORKFLOWS.md#判断不准时怎么修正)
-- **实时状态、看板审批与待处理** · 任务卡片标题右侧、列表、悬浮看板与详情统一以形状区分的会话状态图标实时反映运行中、待处理、上一轮出错/中断与已归档（不改变看板列状态，也不被阻塞提示挤掉）；可一键筛选正在运行的任务，集中查看待审批、待回答、待审阅、阻塞和待验收事项。支持在全局看板、右侧看板、悬浮看板、任务详情与悬浮入口直接查看待执行的完整命令、工作目录或方案 Markdown 正文并就地允许一次、拒绝或批准方案（含尚未建卡的活跃会话），也随时保留直达原会话的入口。远程命令会标出执行主机。电脑操作的应用授权默认不记住选择，勾选后才会显示持久允许或拒绝的按钮。
+- **会话状态** · 看任务标题旁的图标，或悬停查看各会话的状态。待处理、运行中、上一轮已完成、出错、中断、空闲和已归档各有标识。信息不足时标为未知。图标独立于任务列，列表、侧栏、悬浮看板和详情也能看到。[如何读懂会话状态](https://github.com/topmindspace/dsh-super-kanban/blob/main/docs/WORKFLOWS.md#跟进并行会话)
+- **看板审批** · 在「待处理」集中查看审批、问题和方案，也可以从卡片、任务详情或悬浮入口处理。先核对完整命令、工作目录、执行主机或方案正文，再决定是否批准。电脑操作的应用授权默认不记住选择。有倒计时的请求在你查看时会向 DSH 申请取消本次自动拒绝，仍需你明确决定。
 - **全局、右侧与悬浮** · 同一块看板可以占满主区域、停靠在会话右侧，或悬浮在会话之上，同一时刻只显示一种。悬浮入口默认常驻会话界面，可拖动位置，可从右键菜单或设置里隐藏。展开后处理待验收、待处理、运行中和最近的任务，也能随手记一条待办或打开快聊。
 - **会话结果提醒** · 会话一轮结束后，卡片会出现在悬浮入口上方。点卡片回到来源会话，点绿色对号「标记本轮已查看」。需要验收整张任务时，进任务详情核对交付和子任务，再点「确认验收」。
 - **长列与快捷操作** · 各列独立滚动，每页最多显示 30 张卡。「已完成」可折叠，折叠后仍可拖入任务。右键或点「⋯」即可移动、置顶和归档任务。
@@ -114,5 +115,6 @@ Super Kanban 把 DeepSeek Harness（DSH）会话整理成任务卡，集中查�
 - [@evgyur](https://github.com/evgyur) · [#8](https://github.com/topmindspace/dsh-super-kanban/pull/8)
 - [@Doraemon-AGI](https://github.com/Doraemon-AGI) · [#16](https://github.com/topmindspace/dsh-super-kanban/pull/16)
 - [@cinvymoe](https://github.com/cinvymoe) · [#21](https://github.com/topmindspace/dsh-super-kanban/pull/21)
+- [@maxid](https://github.com/maxid) · [#31](https://github.com/topmindspace/dsh-super-kanban/pull/31)
 
 [MIT License](https://github.com/topmindspace/dsh-super-kanban/blob/main/LICENSE) © topmindspace

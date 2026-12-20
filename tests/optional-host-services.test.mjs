@@ -143,8 +143,12 @@ test("archive bridge uses only ready native state, the one-argument non-forcing 
   set({state:"idle",archivedSessionIds:null});assert.equal(host.nativeArchiveState("s"),"unknown");
   set({archivedSessionIds:["b","a"]});
   const revAB = host.nativeArchiveRevision();
-  set({archivedSessionIds:["a","b"]});
+  const mutableIds = ["a","b"];
+  set({archivedSessionIds:mutableIds});
   assert.equal(host.nativeArchiveRevision(), revAB, "reordering archivedSessionIds keeps the same archive revision");
+  mutableIds[1] = "s";
+  assert.notEqual(host.nativeArchiveRevision(), revAB, "reused arrays can change in place without changing length");
+  assert.equal(host.nativeArchiveState("s"), "archived");
   set({archivedSessionIds:[]});
   assert.equal((await host.changeNativeArchive("s",true)).ok,true);
   assert.equal((await host.changeNativeArchive("s",true)).reason,"unchanged");

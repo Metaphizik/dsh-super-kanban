@@ -28,7 +28,7 @@ function TaskCard({ task, host, scopeContext, signal, onOpen, onApprove, onAccep
     : (!done ? task.nextSteps?.[0] : null);
   const running = taskRunningLabel(task);
   const sessionState = sessionLiveState(task, host);
-  const sessionLabel = !["none", "unknown", "idle"].includes(sessionState.kind) ? sessionState.label : "";
+  const sessionLabel = sessionState.label;
   const actionablePending = (task.pendingSessions || []).filter((item) => item?.canAct && item.canAnswer?.());
   const firstApproval = actionablePending[0] || null;
   const readyToAccept = !firstApproval && awaitsAcceptance(task, signal, primaryArtifact);

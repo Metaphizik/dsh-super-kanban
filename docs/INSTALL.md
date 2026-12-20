@@ -37,9 +37,9 @@
 | [0.3.0-rc.3](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.3.0-rc.3/apps/cli/package.json) | `^24.22.3 \|\| >=26.13.1` |
 | [0.3.0-rc.4](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.3.0-rc.4/apps/cli/package.json) | `^24.22.3 \|\| >=26.13.1` |
 
-本次用 macOS 桌面包 0.3.0-rc.4 自带的 Node 24.22.3 启动隔离 Web profile，验证了插件加载、侧栏入口、读取看板、扫描真实会话日志、新建任务和打开详情。0.3.0-rc.3 与 0.3.0-rc.4 共用同一份插件代码与宿主范围。此前的隔离 Web 验证覆盖两种组合：macOS 桌面包 0.2.2-rc.5 自带的 Node 24.21.0 用于验证插件加载，DSH CLI 0.3.0-rc.1 与 Node 24.24.0 用于验证侧栏入口、新建任务和详情。桌面文件操作通过接口测试覆盖。
+本次在 macOS 的 Node 24.24.0 上分别启动 DSH CLI 0.3.0-rc.3 和 rc.4 的隔离 Web 实例，加载解压后的 0.12.8 安装包。两个版本均验证了侧栏入口、看板读取、合成会话扫描、状态图标、手动建卡和任务详情。[PR #31](https://github.com/topmindspace/dsh-super-kanban/pull/31) 另有 rc.4 桌面包加载源码的测试记录。此前已在 0.2.2-rc.5、0.3.0-rc.1 和 rc.2 的隔离环境验证过旧版插件。桌面文件操作通过接口测试覆盖。
 
-自动扫描支持 DSH v4 的压缩和明文日志，以及[可选 SQLite 存储](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.3.0-rc.2/packages/session/session-persistence-sqlite/README.zh.md)的第 3 版数据库。看板只读数据库中未冷归档的事件，不触发迁移或解冻。冷归档需先在 DSH 打开再扫描。若同一会话有两种文件编码、数据库版本未知或迁移记录不匹配，界面会提示扫描不完整。SQLite 会话的原生归档请在 DSH 中处理。
+自动扫描支持 DSH v4 的压缩和明文日志，以及[可选 SQLite 存储](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.3.0-rc.4/packages/session/session-persistence-sqlite/README.zh.md)的第 3 版数据库。看板只读数据库中未冷归档的事件，不触发迁移或解冻。冷归档需先在 DSH 打开再扫描。若同一会话有两种文件编码、数据库版本未知或迁移记录不匹配，界面会提示扫描不完整。SQLite 会话的原生归档请在 DSH 中处理。
 
 ## 1. 安装（四种方式）
 

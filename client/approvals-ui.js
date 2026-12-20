@@ -5,31 +5,31 @@ function renderSessionActions(sessions, openSession, label = t("待处理会话"
       h("button", { className: "sk-btn", type: "button", "aria-label": t("打开会话：{0}（{1}）", [title, label]), onClick: () => openSession(id) }, t("打开会话")))));
 }
 
-/** Follow only the deadline of the pending question this card represents. */
-function useAutoRejectSeconds(item) {
-  const subscribe = React.useCallback(
-    (notify) => (typeof item.subscribeAutoReject === "function" ? item.subscribeAutoReject(notify) : () => {}),
-    [item.key, item.subscribeAutoReject],
-  );
-  const read = React.useCallback(
-    () => (typeof item.autoRejectSeconds === "function" ? item.autoRejectSeconds() : null),
-    [item.key, item.autoRejectSeconds],
-  );
-  return React.useSyncExternalStore(subscribe, read);
-}
+const noDeadlineSubscription = () => () => {};
+const noDeadline = () => null;
 
 /**
  * Inline informed-approval card for one session's pending interaction.
  * Always shows tool name, reason, and live command/plan detail when available,
  * keeps "Open session" as a safe escape hatch, and settles through DSH's own carrier.
  */
-function PendingInteractionCard({ item, openSession, pushToast, onSettled, compact = false, showContext = false }) {
+function PendingInteractionCard({ item, openSession, pushToast, onSettled, compact = false, showContext = false, selectedForReview = false }) {
   const [busyAction, setBusyAction] = React.useState("");
   const [settled, setSettled] = React.useState(false);
   const [errorText, setErrorText] = React.useState("");
   const [openedPlan, setOpenedPlan] = React.useState(null);
   const [remembered, setRemembered] = React.useState(null);
-  const autoRejectSeconds = useAutoRejectSeconds(item);
+  const autoRejectSeconds = React.useSyncExternalStore(
+    item.subscribeAutoReject || noDeadlineSubscription, item.autoRejectSeconds || noDeadline,
+  );
+  // A user may start reading before the asynchronous countdown stream opens.
+  // Remember that gesture for the first frame only, never for a replacement.
+  const awaitingTimer = React.useRef(selectedForReview && autoRejectSeconds === null ? item.key : null);
+  React.useEffect(() => {
+    if (autoRejectSeconds === null || awaitingTimer.current !== item.key) return;
+    awaitingTimer.current = null;
+    item.holdAutoReject?.();
+  }, [autoRejectSeconds, item.key, item.holdAutoReject]);
   const planOpen = Boolean(item.planMarkdown && openedPlan?.key === item.key && openedPlan.text === item.planMarkdown);
   const remember = Boolean(item.alwaysReject && remembered?.key === item.key && remembered.subject === item.subject?.name);
   const needsToolCall = item.kind === "approval";
@@ -66,12 +66,13 @@ function PendingInteractionCard({ item, openSession, pushToast, onSettled, compa
     if (typeof pushToast === "function") pushToast(text, tone);
   };
   const holdAutoReject = () => {
-    if (typeof item.holdAutoReject === "function") item.holdAutoReject();
+    if (!liveAnswerable || !item.holdAutoReject) return;
+    awaitingTimer.current = autoRejectSeconds === null ? item.key : null;
+    item.holdAutoReject();
   };
 
   const act = async (action) => {
     if (busyAction || settled || (action !== "reject" && action !== "alwaysReject" && !canApprove)) return;
-    holdAutoReject();
     setBusyAction(action);
     setErrorText("");
     const result = await settleInteraction(item, action);
@@ -199,6 +200,7 @@ function ApprovalModal({ items, initialKey, openSession, pushToast, returnFocus,
   const dialogRef = React.useRef(null);
   const titleId = React.useId();
   const [activeKey, setActiveKey] = React.useState(() => initialKey || items[0]?.key || "");
+  const reviewedKey = React.useRef(activeKey);
   useDialogFocus(dialogRef, onClose, returnFocus);
   useBodyScrollLock(dialogRef);
   React.useEffect(() => {
@@ -207,6 +209,7 @@ function ApprovalModal({ items, initialKey, openSession, pushToast, returnFocus,
       return;
     }
     if (!items.some((item) => item.key === activeKey)) {
+      reviewedKey.current = null;
       setActiveKey(items[0].key);
     }
   }, [items, activeKey, onClose]);
@@ -215,7 +218,11 @@ function ApprovalModal({ items, initialKey, openSession, pushToast, returnFocus,
   const current = items[currentIndex] || items[0];
   const step = (delta) => {
     const next = items[(currentIndex + delta + items.length) % items.length];
-    if (next) setActiveKey(next.key);
+    if (!next) return;
+    // The pager keeps focus. A keyboard selection won't focus the new card.
+    reviewedKey.current = next.key;
+    next.holdAutoReject?.();
+    setActiveKey(next.key);
   };
   return h("div", {
     className: "sk-modal-mask",
@@ -244,6 +251,7 @@ function ApprovalModal({ items, initialKey, openSession, pushToast, returnFocus,
         h(PendingInteractionCard, {
           key: current.key,
           item: current,
+          selectedForReview: reviewedKey.current === current.key,
           openSession: async (sid) => {
             const origin = dialogRef.current, entry = origin?.querySelector(".sk-modal-body > *");
             const opened = await openSession(sid);

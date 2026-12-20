@@ -190,15 +190,22 @@ function sessionStateGlyph(kind) {
       return h("svg", svgProps,
         h("rect", { x: 2, y: 2.5, width: 10, height: 2.5, rx: 0.8, fill: "none", stroke: "currentColor", strokeWidth: 1.3 }),
         h("path", { d: "M3 5v5.8a1 1 0 0 0 1 1h6a1 1 0 0 0 1-1V5M5.6 7.8h2.8", fill: "none", stroke: "currentColor", strokeWidth: 1.3, strokeLinecap: "round", strokeLinejoin: "round" }));
+    case "completed":
+      return h("svg", svgProps,
+        h("circle", { cx: 7, cy: 7, r: 5.5, fill: "none", stroke: "currentColor", strokeWidth: 1.3 }),
+        h("path", { d: "M4.4 7.1 6.2 9 9.7 5.2", fill: "none", stroke: "currentColor", strokeWidth: 1.4, strokeLinecap: "round", strokeLinejoin: "round" }));
+    case "unknown":
+      return h("svg", svgProps,
+        h("path", { d: "M4.7 4.6a2.3 2.3 0 1 1 3.5 2Q7 7.3 7 8.2", fill: "none", stroke: "currentColor", strokeWidth: 1.5, strokeLinecap: "round" }),
+        h("circle", { cx: 7, cy: 11, r: 0.9, fill: "currentColor" }));
     default:
       return h("svg", svgProps,
         h("circle", { cx: 7, cy: 7, r: 3.4, fill: "none", stroke: "currentColor", strokeWidth: 1.5 }));
   }
 }
 
-function SessionStateBadge({ state, showLabel = false, showIdle = false, className = "" }) {
-  if (!state || state.kind === "none" || state.kind === "unknown") return null;
-  if (state.kind === "idle" && !showIdle) return null;
+function SessionStateBadge({ state, showLabel = false, className = "" }) {
+  if (!state?.label) return null;
   const count = (state.kind === "running" || state.kind === "pending") && state.count > 1 && !showLabel
     ? (state.count > 9 ? "9+" : String(state.count))
     : "";

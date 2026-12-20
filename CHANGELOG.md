@@ -12,8 +12,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - 任务标题旁新增会话状态图标，区分待处理、运行中、可能运行中、上一轮已完成、出错、中断、空闲、已归档和状态未知。图标不改变任务所在列，也不会被阻塞提示挤掉。列表、悬浮看板和任务详情使用相同规则。见 [#30](https://github.com/topmindspace/dsh-super-kanban/issues/30)。
 - 增加 DSH 0.3.0-rc.3 与 0.3.0-rc.4 支持，保留原有宿主范围。感谢 [@maxid](https://github.com/maxid) 提交 [#31](https://github.com/topmindspace/dsh-super-kanban/pull/31)。
 - 电脑操作审批如有自动拒绝期限，拒绝按钮会显示剩余秒数。查看或翻页处理当前请求时通知 DSH 取消本次自动拒绝，仍需你明确决定。其他请求继续倒计时。
+- 修复窄屏日程列表在调整窗口宽度时的横向溢出，避免会话状态文字挤占改期按钮。
 
-English. Linked session icons show live activity and the latest turn outcome independently of task status. This patch adds DSH 0.3.0-rc.3 and rc.4 support. Timed computer-use requests show the remaining seconds. Reviewing one cancels its automatic rejection without granting permission or affecting other requests.
+English. Linked session icons show live activity and the latest turn outcome independently of task status. This patch adds DSH 0.3.0-rc.3 and rc.4 support. Timed computer-use requests show the remaining seconds. Reviewing one asks DSH to cancel its automatic rejection without granting permission or affecting other requests. Quick date actions now wrap on narrow schedules.
 
 ## [0.12.7] - 2026-12-14
 

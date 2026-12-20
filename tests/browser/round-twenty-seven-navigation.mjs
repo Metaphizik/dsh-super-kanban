@@ -54,6 +54,26 @@ function reviewedHost() {
       subscribe(notify) { listeners.add(notify); return () => listeners.delete(notify); },
       answer(value) { test.decisions.push(value); test.channel("none"); },
     } });
+    if (search.has("deadlines")) {
+      const base = status.get("fixture-session").pendingInteraction;
+      status.clear();
+      channel = "waterfall";
+      const times = new Map([["B", 30000], ["C", 30000]]);
+      test.holds = [];
+      test.tick = (id, ms) => {
+        times.set(id, ms);
+        for (const notify of listeners) notify();
+      };
+      for (const id of ["A", "B", "C"]) {
+        status.set(id, { pendingInteraction: {
+          ...base, sessionId: id, questions: [{ ...question, question: "Review " + id }],
+          snapshot: () => ({ channel, closed: false, autoReject: times.has(id) ? {
+            remainingMs: times.get(id),
+            hold() { test.holds.push(id); },
+          } : undefined }),
+        } });
+      }
+    }
   }
   window.__ModuleLoader__ = { load({ factory }) {
     const slots = new Map(), React = window.React;
@@ -240,6 +260,34 @@ export async function verifyBoardChrome(page, fixture, language = "zh") {
       id: kind === "plan" ? "plan-review" : "cua-app-access", selected: [kind === "plan" ? "Approve" : "Always deny"],
     }] }]);
   }
+
+  // Reviewing a timed request is independent of the host acknowledging it.
+  // Only explicit selection should affect a new request, even with pager focus.
+  await page.goto(fixture.url + "/?lang=" + language + "&questions=app&deadlines=1");
+  const held = () => page.evaluate(() => [...new Set(window.__boardChrome.holds)]);
+  await review.waitFor();
+  assert.deepEqual(await held(), []);
+  await review.press("Enter");
+  await queue.getByText("Review A", { exact: true }).waitFor();
+  await page.evaluate(() => window.__boardChrome.tick("A", 21500));
+  const countdown = seconds => button(queue, (en ? "Reject" : "拒绝") + " (" + seconds + "s)");
+  await countdown(22).waitFor();
+  await page.waitForFunction(() => window.__boardChrome.holds.includes("A"));
+  assert.deepEqual(await held(), ["A"]);
+  await page.evaluate(() => window.__boardChrome.tick("A", 20100));
+  await countdown(21).waitFor();
+  const previous = button(queue, en ? "Previous" : "上一项");
+  const next = button(queue, en ? "Next" : "下一项");
+  await next.press("Enter");
+  await queue.getByText("Review B", { exact: true }).waitFor();
+  assert.deepEqual(await held(), ["A", "B"]);
+  await previous.press("Enter");
+  await previous.press("Enter");
+  await queue.getByText("Review C", { exact: true }).waitFor();
+  assert.deepEqual(await held(), ["A", "B", "C"]);
+  await page.keyboard.press("Escape");
+  await queue.waitFor({ state:"hidden" });
+  assert.deepEqual(await page.evaluate(() => window.__boardChrome.decisions), []);
 
   for (const [surface,pane] of [["main",320],["side",320],["side",405]]) {
     await navigate(surface,pane);

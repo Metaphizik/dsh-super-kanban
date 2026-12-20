@@ -588,7 +588,7 @@ data: {"reason":"init"|"scan"|"task"|"settings","tasksChanged":2}
 - 打开会话使用 `ctx.get("uiWorkspace")?.openSession(sessionId)`。
 - 只允许同源 fetch；不得访问外部网络、不得加载外部字体 / 图片。
 - 样式只使用 DSH 设计 token（`--dsw-alias-*` 等）与插件自有 CSS 变量，深浅色自适应。
-- 会话实时状态由统一判定函数汇总（任务级优先级：待你处理 › 运行中 › 可能运行中 › 上一轮出错 › 上一轮中断 › 会话已归档 › 空闲；单会话已归档覆盖该会话的历史轮次结果与推测状态），在任务卡片标题右侧、列表行、悬浮看板与详情抽屉（主会话行及关联会话行按单会话精确展示）保持一致；通过 `workspaces.list` 归档签名去重监听实时同步归档状态；未关联会话或缺少实时通道的外部会话不显示会话状态图标；7 种状态以独立几何形状区分，仅「运行中」带呼吸动效且遵守 `prefers-reduced-motion` 与 `forced-colors`。
+- 会话图标按待处理、运行、估计运行、错误的优先顺序汇总，其余状态以主会话为准。原生归档覆盖该会话的历史轮次结果。缺少实时状态记录不等于会话空闲或已删除。无 DSH 关联时隐藏图标。列表、悬浮看板、抽屉和卡片复用同一判定，支持减少动态效果和强制颜色。
 - 轮询 `/state`（空闲约 4 秒，扫描中约 1.2 秒，页面隐藏时暂停）。可用时监听 `GET /events`，变更后提前重读。
 - 所有写操作乐观更新 + 失败回滚 + 轻量 toast。
 - 抽屉在存在 `task.ai` 时展示研判块（引擎 `AI 研判`/`规则推断`、提供方与模型、置信度、最近研判时间、理由）；
@@ -617,6 +617,9 @@ ctx.get("uiWorkspace").openSession(sessionId);
 //   pending.answer({ answers: [{ id, selected: [approve.label] }] })，RPC 通道成功后补调 dismiss
 // - review 数组为历史答案。应用请求仅在用户勾选「记住」时才使用 intent.remember 的批准或拒绝选项
 // - 系统输入权限仅限当前会话。未知结构、已关闭或失效的通道不在看板内提交
+// - rc.3/rc.4 只对可答的 cua-app-access 和 cua-system-input 读取 snapshot().autoReject。
+//   subscribe 通知剩余毫秒数变化，用户查看时调用 hold() 请求取消当前超时。归零后即使通道仍存在也不提交。
+//   取消超时和提交答案是两次独立操作，普通问题、首次使用说明及历史回放都不会触发 hold()。
 // 新会话在选中前预置提示词，已有草稿保留，不自动发送
 await ctx.get("uiWorkspace").openWorkspace(workspaceId, (sessionId) => {
   const binding = ctx.get("sessions").binding(sessionId);

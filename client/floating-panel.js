@@ -437,7 +437,9 @@ function FloatingPanel({ host, prefs, open, sessionStatuses }) {
         const sessionState = sessionLiveState(task, host);
         const running = taskRunningLabel(task);
         const progressLabel = taskProgressLabel(task);
-        const detail = selected === "running" ? [sessionState.label || running]
+        // One linked session may be waiting while others are still running.
+        // Keep the running count even when the badge prioritizes the request.
+        const detail = selected === "running" ? [running]
           : selected === "recent" ? [STATUS_META[status].label, running || signal?.label, progressLabel === t("进度未知") ? "" : progressLabel, relTime(taskActivityAt(task))]
           : [signal?.label, deliverable?.name || signal?.text, at ? relTime(at) : ""];
         return h("article", { key: task.id, className: "sk-float-row" },
