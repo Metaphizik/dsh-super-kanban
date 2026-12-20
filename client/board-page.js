@@ -1257,7 +1257,7 @@ function BoardPage(props) {
     : deadlineCounts.today ? t("今天到期 {0} 项", [deadlineCounts.today]) : "";
   const statsLine = h("p", { className: "sk-stats-v3", title: scopedStats && summaryTasks.length !== tasks.length
     ? t("筛选范围内 {0} 项，共 {1} 项", [summaryTasks.length, tasks.length]) : undefined },
-    h("span", { className: "sk-stats-total" }, totalLabel),
+    h("span", { className: cx("sk-stats-total", mode === "projects" && "is-projects") }, totalLabel),
     dueShortcut ? h("button", { type: "button", className: "sk-deadline-shortcut",
       "data-deadline": deadlineCounts.overdue ? "overdue" : "today",
       "aria-label": dueShortcut + " · " + t("按到期日查看任务"), "data-sk-tip": t("按到期日查看任务"),

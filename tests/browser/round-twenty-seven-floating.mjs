@@ -123,6 +123,15 @@ export async function verifyFloatingLandingAndSearch(page, fixture) {
   await search.fill("does-not-exist"); assert.equal(await elsewhere.count(),0);
   await search.fill("photo QA"); await elsewhere.waitFor();
   assert.equal(await dialog.evaluate(el=>el.scrollWidth<=el.clientWidth+1),true,"narrow panel must not overflow");
+  await page.setViewportSize({width:320,height:720});
+  await more.waitFor();
+  assert.ok(await tools.evaluate(group => {
+    const panel = group.closest(".sk-float-panel").getBoundingClientRect();
+    return [...group.querySelectorAll("button")].every(button => {
+      const rect = button.getBoundingClientRect();
+      return rect.left >= panel.left && rect.right <= panel.right && button.scrollHeight <= button.clientHeight + 1;
+    });
+  }), "quick chat and the close button fit the smallest floating header");
   await search.focus(); await search.press("Escape"); await trigger.click();
   assert.match(await pressed(), /Running/, "the user's explicit selection survives reopening even with a pending approval");
 }

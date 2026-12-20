@@ -4319,6 +4319,7 @@ window.__ModuleLoader__.load({
 .sk-title-v3{min-width:0;overflow:hidden;text-overflow:ellipsis;margin:0;max-width:100%;font-size:22px;font-weight:620;line-height:1.25;color:var(--sk-ink);letter-spacing:normal;white-space:nowrap}
 .sk-stats-v3{max-width:100%;min-height:20px;margin:0;font-size:12px;font-weight:400;line-height:1.4;color:var(--sk-ink-2);display:flex;align-items:center;gap:8px;white-space:nowrap;overflow:hidden;min-width:0}
 .sk-stats-total{flex:none;font-variant-numeric:tabular-nums}
+.sk-stats-total.is-projects{flex:0 1 auto;white-space:normal;text-wrap:balance;overflow-wrap:anywhere}
 .sk-auto-scan-receipt{flex:0 0 auto;max-width:100%;overflow:hidden;text-overflow:ellipsis;min-height:20px;padding:0 6px;border:0;border-radius:5px;
   background:color-mix(in srgb,var(--sk-brand-accent) 10%,var(--sk-surface));color:var(--sk-brand-accent);font:inherit;font-size:11px;cursor:pointer}
 .sk-auto-scan-receipt:focus-visible,.sk-deadline-shortcut:focus-visible{outline-offset:-2px}
@@ -4349,7 +4350,6 @@ window.__ModuleLoader__.load({
 .sk-iconbtn-v3{display:grid;place-items:center;width:32px;height:32px;border:none;border-radius:8px;background:transparent;color:color-mix(in srgb,var(--sk-ink) 62%,transparent);cursor:pointer;flex:none;transition:background .15s,color .15s}
 .sk-iconbtn-v3:hover{background:color-mix(in srgb,var(--sk-ink) 6%,transparent);color:var(--sk-ink)}
 .sk-iconbtn-v3.is-busy{color:var(--sk-ink)}
-.sk-header-actions .sk-scan-button.is-failed{display:inline-flex;align-items:center;gap:4px;width:auto;padding:0 5px;font-size:11px;white-space:nowrap}
 .sk-header-actions .sk-scan-button.is-failed{color:var(--sk-amber)}
 .sk-btn-primary-v3{height:32px;padding:0 14px;border-radius:8px;border:none;background:var(--sk-primary);color:var(--sk-on-primary);font:inherit;font-size:12px;font-weight:500;cursor:pointer;flex:none;white-space:nowrap}
 .sk-btn-primary-v3:hover{background:var(--sk-primary-hover)}
@@ -4983,7 +4983,6 @@ button.sk-task-row-main{cursor:pointer}
 .sk-model-button svg,.sk-model-trigger svg{flex:none}
 .sk-model-button span,.sk-model-trigger span{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 .sk-header-actions .sk-idea-trigger{position:relative}
-.sk-page:not(.sk-compact-header) .sk-header-actions .sk-idea-trigger{display:inline-flex;align-items:center;justify-content:center;gap:5px;width:auto;padding:0 7px;font-size:12px;white-space:nowrap}
 .sk-header-actions .sk-idea-trigger[aria-expanded="true"],.sk-idea-trigger.is-populated{color:color-mix(in srgb,var(--sk-amber) 55%,var(--sk-ink))}
 .sk-idea-dot{position:absolute;inset-block-start:3px;inset-inline-end:3px;width:6px;height:6px;background:var(--sk-amber);border-radius:50%}
 .sk-idea-mask{place-items:start end;padding-block-start:calc(var(--dsh-frame-top-clearance,0px) + 60px)}
@@ -5090,7 +5089,11 @@ html[data-windows-titlebar] .sk-page[data-surface="page"] .sk-idea-mask{padding-
 .sk-header-actions .sk-capture.sk-idea-trigger{--sk-capture:var(--sk-amber)}
 .sk-header-actions .sk-capture>svg{color:color-mix(in srgb,var(--sk-capture) 48%,var(--sk-ink))}
 .sk-float-tools .sk-float-chat{background:color-mix(in srgb,var(--sk-capture) 10%,var(--sk-surface));color:color-mix(in srgb,var(--sk-capture) 52%,var(--sk-ink))}
-.sk-header-actions .sk-capture:has(>span:not(.sk-idea-dot)){width:auto;padding:0 8px;white-space:nowrap;font-size:12px}
+/* Reserve square buttons for icons. Retry keeps its label even in the narrowest pane. */
+.sk-header-actions .sk-iconbtn-v3:has(>span:not(.sk-idea-dot)){
+  display:inline-flex;align-items:center;justify-content:center;gap:5px;width:auto;padding:0 7px;font-size:12px;white-space:nowrap
+}
+.sk-header-actions .sk-iconbtn-v3>svg{flex:none}
 .sk-header-actions .sk-capture:hover,.sk-header-actions .sk-capture:focus-visible{background:var(--sk-hover);color:var(--sk-ink)}
 .sk-float-tools .sk-float-chat:hover{background:color-mix(in srgb,var(--sk-capture) 18%,var(--sk-surface));color:var(--sk-ink)}
 .sk-host-header{-webkit-app-region:no-drag}
@@ -5711,9 +5714,8 @@ button.sk-pin-open::after{content:"";position:absolute;inset:0}
 .sk-header-main{flex:1 1 auto;min-width:0}
 .sk-title-v3{flex:0 1 auto}
 .sk-stats-v3{flex:0 1 auto}
-.sk-tight-header .sk-search-v3{width:146px}
+.sk-page:is(.sk-tight-header,.sk-compact-header) .sk-header-actions .sk-search-v3{width:146px}
 .sk-tight-header .sk-header-actions{gap:5px}
-.sk-tight-header .sk-header-actions .sk-idea-trigger{width:28px;padding:0}
 .sk-slimbar{flex-wrap:wrap;row-gap:6px}
 .sk-inline-actions{align-items:center}
 
@@ -5923,9 +5925,6 @@ button.sk-pin-open::after{content:"";position:absolute;inset:0}
 }
 
 /* The navigation and column headers stay still while each task stack scrolls. */
-.sk-header-actions .sk-scan-button:has(span){
-  display:inline-flex;align-items:center;justify-content:center;gap:5px;width:auto;padding-inline:7px;font:inherit;font-size:12px;
-}
 .sk-search-v3:focus-within{border-color:var(--sk-accent);box-shadow:0 0 0 2px color-mix(in srgb,var(--sk-accent) 12%,transparent)}
 .sk-search-v3 input:focus-visible{outline:0}
 .sk-search-clear{flex:none;display:grid;place-items:center;width:22px;height:24px;padding:0;border:0;border-radius:5px;background:none;color:var(--sk-ink-3);cursor:pointer}
@@ -5937,6 +5936,11 @@ button.sk-pin-open::after{content:"";position:absolute;inset:0}
 .sk-board-v3>.sk-col .sk-col-head{min-height:32px;padding:0 4px 5px;border:0;margin-bottom:5px}
 .sk-board-v3 .sk-col-title{font-size:13px}
 .sk-board-v3 .sk-col-count{padding:1px 6px;border-radius:6px;background:var(--sk-surface-3);color:var(--sk-ink-2)}
+/* Empty tracks can shrink to 144px. Keep the Done toggle and Add button side by side. */
+.sk-board-v3 .sk-col.is-empty-col .sk-col-head{gap:3px;padding-inline:0}
+.sk-col.is-empty-col .sk-col-head-spacer{display:none}
+.sk-col.is-empty-col .sk-col-toggle{gap:4px;padding-inline:0}
+.sk-col.is-empty-col .sk-col-count{padding-inline:4px}
 .sk-board-v3>.sk-col .sk-col-body{padding:2px 2px 10px}
 .sk-board-v3 .sk-col-empty{margin:12px 5px}
 .sk-card-title-v3{font-size:14px;line-height:1.4}
@@ -5949,6 +5953,12 @@ button.sk-pin-open::after{content:"";position:absolute;inset:0}
    Size native selects to the active option when supported; wrapping keeps every destination reachable on older engines. */
 .sk-page.sk-small-pane:not(.is-side){padding-inline:12px}
 .sk-small-pane .sk-header-v3{column-gap:8px}
+.sk-small-pane .sk-header-actions .sk-scan-button:has(>span){gap:3px;padding-inline:2px}
+.sk-small-pane .sk-header-actions .sk-btn-primary-v3{padding-inline:6px}
+.sk-small-pane .sk-header-actions{gap:2px}
+@container sk-heading (max-width:110px){
+  .sk-title-v3:not([title]){white-space:normal;text-wrap:balance}
+}
 .sk-view-switch{max-width:100%;flex-wrap:wrap}
 .sk-slimbar.has-view-row .sk-view-switch{flex-basis:100%}
 .sk-slimbar.has-view-row .sk-view-switch button{flex:1 1 auto}
@@ -17185,7 +17195,7 @@ button.sk-pin-open::after{content:"";position:absolute;inset:0}
         : deadlineCounts.today ? t("今天到期 {0} 项", [deadlineCounts.today]) : "";
       const statsLine = h("p", { className: "sk-stats-v3", title: scopedStats && summaryTasks.length !== tasks.length
         ? t("筛选范围内 {0} 项，共 {1} 项", [summaryTasks.length, tasks.length]) : undefined },
-        h("span", { className: "sk-stats-total" }, totalLabel),
+        h("span", { className: cx("sk-stats-total", mode === "projects" && "is-projects") }, totalLabel),
         dueShortcut ? h("button", { type: "button", className: "sk-deadline-shortcut",
           "data-deadline": deadlineCounts.overdue ? "overdue" : "today",
           "aria-label": dueShortcut + " · " + t("按到期日查看任务"), "data-sk-tip": t("按到期日查看任务"),

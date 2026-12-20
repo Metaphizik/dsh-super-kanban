@@ -92,7 +92,7 @@ import { verifyPaneOverlays } from "./r42-side-overlays.mjs";
 import { verifyTaskSelectionIdentity } from "./r47-task-identity.mjs";
 import { verifyAnchoredMenu, verifyToolFilterIntent } from "./r46-board-intent.mjs";
 import { verifyDraftDestinations } from "./r45-draft-destinations.mjs";
-import { verifyToolbarReach, verifySessionHeaderHint } from "./r33-toolbar.mjs";
+import { verifyToolbarReach, verifyToolbarSizing, verifySessionHeaderHint } from "./r33-toolbar.mjs";
 import { verifySessionStateBadges } from "./session-state-badge.mjs";
 
 const { chromium, webkit } = createRequire(import.meta.url)("playwright");
@@ -175,7 +175,10 @@ try {
     console.log("Passed Windows caption geometry, drawer actions and floating controls.");
     for (const lang of ["zh", "en"]) await run({ extraTasks: 1 }, (page, _url, fixture) => verifyResponsiveTaskChoices(page, fixture, lang));
     console.log("Passed keyboard-safe responsive task choices and contextual quick chat.");
-    for (const lang of ["zh", "en"]) await run({}, (page, _url, fixture) => verifyToolbarReach(page, fixture, lang));
+    for (const lang of ["zh", "en"]) {
+      await run({}, (page, _url, fixture) => verifyToolbarReach(page, fixture, lang));
+      await run({ extraTasks: 2, linkedContinuation: true }, (page, url) => verifyToolbarSizing(page, url, lang));
+    }
     await run({}, (page, _url, fixture) => verifySessionHeaderHint(page, fixture));
     console.log("Passed responsive toolbar utilities and unclipped desktop action hints.");
     await run({ extraTasks: 0 }, (page, _url, fixture) => verifyHostFirstBoardUnmount(page, fixture));
