@@ -72,9 +72,19 @@ The demo uses **AI analysis**. See task creation at 00:06, tool approval at 00:1
 
 [Download MP4](https://raw.githubusercontent.com/topmindspace/dsh-super-kanban/main/docs/media/super-kanban-demo.mp4) · [Watch the animated demo](https://raw.githubusercontent.com/topmindspace/dsh-super-kanban/main/docs/screenshots/demo.gif) · [Browse all screenshots](https://github.com/topmindspace/dsh-super-kanban/blob/main/docs/SCREENSHOTS.md)
 
-![Full-page task board in the light theme](https://raw.githubusercontent.com/topmindspace/dsh-super-kanban/main/docs/screenshots/board-light.png)
+![Light board with linked session icons beside the task titles](https://raw.githubusercontent.com/topmindspace/dsh-super-kanban/main/docs/screenshots/board-light.png)
 
-| Project overview | Project schedule |
+**Why does a card in progress have a check mark?** On the Orbit query refactor card, the check marks the end of the last session turn. Only 6 of 8 subtasks are complete. Switch to **List** to see a text label next to each icon.
+
+![List showing pending approval, a failed turn, a completed turn, a running session, an idle session and an interrupted turn](https://raw.githubusercontent.com/topmindspace/dsh-super-kanban/main/docs/screenshots/session-states.png)
+
+**Timed approvals** · “拒绝 (24s)” means DSH will reject the request in 24 seconds. Reviewing it asks DSH to cancel that timer. [You still decide whether to allow access](https://raw.githubusercontent.com/topmindspace/dsh-super-kanban/main/docs/screenshots/approval-held.png).
+
+![Simulated computer use request with seconds remaining on Reject and the remember option unchecked](https://raw.githubusercontent.com/topmindspace/dsh-super-kanban/main/docs/screenshots/approval-timer.png)
+
+[Reschedule in a narrow window](https://raw.githubusercontent.com/topmindspace/dsh-super-kanban/main/docs/screenshots/schedule-narrow.png) · [Session status on the floating board](https://raw.githubusercontent.com/topmindspace/dsh-super-kanban/main/docs/screenshots/floating-attention.png)
+
+| Project overview | Tasks grouped by due date |
 | --- | --- |
 | ![Project overview](https://raw.githubusercontent.com/topmindspace/dsh-super-kanban/main/docs/screenshots/projects.png) | ![Project schedule](https://raw.githubusercontent.com/topmindspace/dsh-super-kanban/main/docs/screenshots/project-schedule.png) |
 
@@ -86,7 +96,7 @@ The demo uses **AI analysis**. See task creation at 00:06, tool approval at 00:1
 | --- | --- |
 | ![Floating board with pending acceptance, criteria and actions](https://raw.githubusercontent.com/topmindspace/dsh-super-kanban/main/docs/screenshots/floating-summary.png) | ![Quick chat modes and a Markdown reply](https://raw.githubusercontent.com/topmindspace/dsh-super-kanban/main/docs/screenshots/quick-chat.png) |
 
-> Screenshots use fictional demo data.
+> All examples use fictional data. The session list and timed approval use simulated host events. No access was granted.
 
 ## AI and models
 

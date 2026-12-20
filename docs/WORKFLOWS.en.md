@@ -28,7 +28,11 @@ Switch surfaces from **More board actions** in the board toolbar, the small chev
 - Unknown means there is too little evidence to determine the state. The session may still exist. Tasks with no DSH session have no icon.
 - Each state has a distinct shape. Reduced motion disables the running animation.
 
+[Six session states in List](screenshots/session-states.png) · [Sidebar list](screenshots/side-list.png) · [Floating board](screenshots/floating-attention.png)
+
 **Review timed approvals.** On DSH 0.3.0-rc.3 and rc.4 the Reject button can show a countdown for computer use. Moving the pointer inside an approval card, focusing it or paging to a request asks DSH to cancel that request’s automatic rejection. Once confirmed, the countdown disappears across windows and stays off after you close the dialog. You still need to allow or deny access. Other unattended requests keep counting down. Open the original session for first-use notices and ordinary questions.
+
+[Before review, Reject shows the time left](screenshots/approval-timer.png) · [After review, both decisions are still available](screenshots/approval-held.png)
 
 1. Watch the whole workload in the full-page board, or keep the side board open alongside your active session.
 2. Open **Needs attention**, or act directly from the top live approval banner, a task card's **Approve** button, the task drawer, or the floating launcher strip. Tool approvals show the tool name, justification, working directory, and full command (with copy and retry) before you select **Allow once** or **Reject**. Plan reviews let you expand the full Markdown plan before selecting **Approve plan**. Approving or rejecting applies only to that session; a similar request in another session stays pending. Click **Open session** for the full context.
@@ -82,6 +86,8 @@ When creating a task in the session sidebar, the form shows the conversation in 
 ## Scan, organize, and merge tasks
 
 Select the overdue or due-today count in the main board header to group open tasks by due date. The board keeps your project, query and date range. The shortcut selects **Overdue and due today only**. Move an overdue task to today or tomorrow directly from its row. A task moved to tomorrow leaves the filtered list. Clear the checkbox or choose **Show full schedule** in the empty list to see upcoming and undated tasks. Completed and archived cards are excluded. On smaller screens, open **List** and choose **By due date**.
+
+[Full schedule](screenshots/project-schedule.png) · [Date shortcuts in a narrow window](screenshots/schedule-narrow.png)
 
 DSH forks contribute their own work. Rewinds retain history, and subagent activity supports the parent session. For paused or blocked goals, open the source from the card to continue. Check the deliverable if the model hit its output limit or a turn lacks a normal finish.
 

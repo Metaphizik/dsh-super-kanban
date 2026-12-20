@@ -72,9 +72,19 @@ Super Kanban 把 DeepSeek Harness（DSH）会话整理成任务卡，集中查�
 
 [下载 MP4](https://raw.githubusercontent.com/topmindspace/dsh-super-kanban/main/docs/media/super-kanban-demo.mp4) · [观看演示动图](https://raw.githubusercontent.com/topmindspace/dsh-super-kanban/main/docs/screenshots/demo.gif) · [查看全部截图](https://github.com/topmindspace/dsh-super-kanban/blob/main/docs/SCREENSHOTS.md)
 
-![浅色主题的全局看板](https://raw.githubusercontent.com/topmindspace/dsh-super-kanban/main/docs/screenshots/board-light.png)
+![浅色全局看板，任务标题旁的图标显示关联会话状态](https://raw.githubusercontent.com/topmindspace/dsh-super-kanban/main/docs/screenshots/board-light.png)
 
-| 项目管理 | 项目日程 |
+**有了对勾，任务为什么还在进行中？** 看「重构 Orbit 指标卡片查询层」这张卡。对勾表示上一轮会话已结束，8 项子任务只完成了 6 项。切到「列表」可以直接读到每个图标的含义。
+
+![任务列表中的待审批、上一轮出错、上一轮已完成、会话运行中、会话空闲和上一轮中断](https://raw.githubusercontent.com/topmindspace/dsh-super-kanban/main/docs/screenshots/session-states.png)
+
+**限时审批** · 「拒绝 (24s)」表示这条请求将在 24 秒后自动拒绝。查看这条请求时，看板会请 DSH 取消本次倒计时。[查看后仍需手动决定](https://raw.githubusercontent.com/topmindspace/dsh-super-kanban/main/docs/screenshots/approval-held.png)。
+
+![模拟的电脑操作审批，拒绝按钮显示剩余秒数，记住选择默认未勾选](https://raw.githubusercontent.com/topmindspace/dsh-super-kanban/main/docs/screenshots/approval-timer.png)
+
+[窄屏改期](https://raw.githubusercontent.com/topmindspace/dsh-super-kanban/main/docs/screenshots/schedule-narrow.png) · [悬浮看板中的会话状态](https://raw.githubusercontent.com/topmindspace/dsh-super-kanban/main/docs/screenshots/floating-attention.png)
+
+| 项目管理 | 按到期日分组 |
 | --- | --- |
 | ![项目管理](https://raw.githubusercontent.com/topmindspace/dsh-super-kanban/main/docs/screenshots/projects.png) | ![项目日程](https://raw.githubusercontent.com/topmindspace/dsh-super-kanban/main/docs/screenshots/project-schedule.png) |
 
@@ -86,7 +96,7 @@ Super Kanban 把 DeepSeek Harness（DSH）会话整理成任务卡，集中查�
 | --- | --- |
 | ![悬浮看板的待验收列表、验收条件和操作](https://raw.githubusercontent.com/topmindspace/dsh-super-kanban/main/docs/screenshots/floating-summary.png) | ![快聊的模式切换和 Markdown 回答](https://raw.githubusercontent.com/topmindspace/dsh-super-kanban/main/docs/screenshots/quick-chat.png) |
 
-> 界面截图使用虚构的演示数据。
+> 所有示例均使用虚构数据。会话状态列表和限时审批使用模拟的宿主事件，未实际授权任何操作。
 
 ## AI 与模型
 

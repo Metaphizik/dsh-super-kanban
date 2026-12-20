@@ -45,6 +45,12 @@
       code { font: 12.5px/1.5 "SF Mono", Menlo, Consolas, monospace; background: var(--card); border: 1px solid var(--line); border-radius: 6px; padding: 2px 6px; }
       figure { margin: 0; }
       figure + figure { margin-top: 18px; }
+      .examples { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); gap: 24px; margin: 24px 0; }
+      .examples figure > a { display: block; }
+      @media (max-width: 680px) {
+        .examples { grid-template-columns: minmax(0, 1fr); gap: 18px; }
+        .examples > figure { max-width: 408px; justify-self: center; }
+      }
       img.shot, video.shot { width: 100%; height: auto; border-radius: 12px; border: 1px solid var(--line); display: block; }
       figcaption { color: var(--muted); font-size: 12px; margin-top: 8px; }
       .muted { color: var(--muted); font-size: 13px; }
@@ -163,20 +169,40 @@
       </section>
 
       <section>
-        <h2>界面预览</h2>
+        <h2 id="screenshots">界面预览</h2>
+        <p class="muted">以下截图使用虚构任务。会话列表和审批特写使用模拟事件。点击看板或任务截图可查看原图。</p>
+        <figure>
+          <a href="./screenshots/board-light.png"><img class="shot" loading="lazy" width="2520" height="1110"
+            src="./screenshots/board-light.png" alt="浅色全局看板，任务分为待办、进行中、受阻和已完成四列" /></a>
+          <figcaption>标题旁的图标显示会话状态。悬停可查看关联会话的详情。</figcaption>
+        </figure>
+        <div class="examples">
+          <div>
+            <figure>
+              <a href="./screenshots/session-states.png"><img class="shot" loading="lazy" width="1476" height="1106"
+                src="./screenshots/session-states.png" alt="列表显示待审批、出错、上一轮已完成、运行中、空闲和中断" /></a>
+              <figcaption>第三行的 Orbit 会话已完成上一轮，8 项子任务只做完 6 项，整张卡仍在「进行中」。</figcaption>
+            </figure>
+            <figure>
+              <a href="./screenshots/approval-timer.png"><img class="shot" loading="lazy" width="1416" height="390"
+                src="./screenshots/approval-timer.png" alt="电脑操作审批卡，拒绝按钮显示剩余 24 秒" /></a>
+              <figcaption>鼠标移入审批卡时，看板会请求 DSH 取消本次自动拒绝。<a href="./screenshots/approval-held.png">倒计时消失后仍需手动决定</a>。</figcaption>
+            </figure>
+          </div>
+          <figure>
+            <a href="./screenshots/schedule-narrow.png"><img class="shot" loading="lazy" width="612" height="1065"
+              src="./screenshots/schedule-narrow.png" alt="窄屏日程里的改到今天、改到明天按钮另起一行" /></a>
+            <figcaption>窗口变窄时，改期按钮移到逾期任务下方。</figcaption>
+          </figure>
+        </div>
         <figure>
           <a href="./screenshots/demo.gif"><img class="shot" src="./screenshots/projects.png" alt="项目卡显示任务进展和可选工具，点击播放项目看板演示" loading="lazy" width="1320" height="900" /></a>
           <figcaption><a href="./screenshots/demo.gif">播放项目演示</a> · DSH 研判、待处理、选择工具和项目动态。</figcaption>
         </figure>
         <figure>
-          <img class="shot" alt="Super Kanban 看板截图（虚构演示数据）" loading="lazy" width="1680" height="920"
-            src="./screenshots/board-light.png" />
-          <figcaption>看板：四列状态视图（截图来自完全虚构的演示数据，不含真实用户或工作区信息）。</figcaption>
-        </figure>
-        <figure>
-          <img class="shot" alt="Super Kanban 项目日程（虚构演示数据）" loading="lazy" width="1280" height="860"
-            src="./screenshots/project-schedule.png" />
-          <figcaption>项目日程按逾期、今天、未来 7 天和更晚分组。</figcaption>
+          <a href="./screenshots/project-schedule.png"><img class="shot" alt="按到期日分组的任务列表" loading="lazy" width="2010" height="1494"
+            src="./screenshots/project-schedule.png" /></a>
+          <figcaption>取消「只看逾期和今天到期」，查看完整日程。<a href="https://github.com/topmindspace/dsh-super-kanban/blob/main/docs/SCREENSHOTS.md">查看全部截图</a></figcaption>
         </figure>
       </section>
 
