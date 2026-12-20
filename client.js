@@ -1932,6 +1932,7 @@ window.__ModuleLoader__.load({
   "等待权限审批": "Waiting for permission approval",
   "允许一次": "Allow once",
   "拒绝": "Reject",
+  "拒绝 ({0}s)": "Reject ({0}s)",
   "批准方案": "Approve plan",
   "允许": "Allow",
   "始终允许": "Always allow",
@@ -2352,6 +2353,21 @@ window.__ModuleLoader__.load({
       return true;
     }
 
+    // DSH 0.3.0-rc.3 lets a blocking question carry a Host-enforced deadline. The
+    // snapshot also exposes `hold()`: calling it while the user is reading or
+    // acting on the card disables expiry without answering. Older hosts and plain
+    // carriers omit autoReject, so every helper stays optional.
+    function pendingAutoReject(pending) {
+      if (!pending || typeof pending !== "object" || typeof pending.snapshot !== "function") return null;
+      try {
+        const autoReject = pending.snapshot()?.autoReject;
+        return autoReject && Number.isFinite(autoReject.remainingMs) && typeof autoReject.hold === "function"
+          ? autoReject : null;
+      } catch {
+        return null;
+      }
+    }
+
     // PendingQuestion can gain or lose its answer channel without a new
     // SessionStatus map. Follow only availability, not its one-second countdown.
     function useQuestionUpdates(statuses, active = true) {
@@ -2471,6 +2487,25 @@ window.__ModuleLoader__.load({
         allow: null,
         reject: null,
         always: null,
+        autoRejectSeconds: () => {
+          const deadline = pendingAutoReject(pending);
+          return deadline ? Math.max(0, Math.ceil(deadline.remainingMs / 1000)) : null;
+        },
+        holdAutoReject: () => {
+          const deadline = pendingAutoReject(pending);
+          if (!deadline) return false;
+          try {
+            deadline.hold();
+            return true;
+          } catch {
+            return false;
+          }
+        },
+        subscribeAutoReject: (notify) => {
+          if (!pending || typeof pending !== "object" || typeof pending.subscribe !== "function") return () => {};
+          const stop = pending.subscribe(() => notify());
+          return typeof stop === "function" ? stop : () => {};
+        },
       };
       if (!pending || typeof pending !== "object" || (pending.sessionId !== undefined && pending.sessionId !== id) ||
           Array.isArray(pending.review)) return base;
@@ -8216,6 +8251,19 @@ button.sk-pin-open::after{content:"";position:absolute;inset:0}
           h("button", { className: "sk-btn", type: "button", "aria-label": t("打开会话：{0}（{1}）", [title, label]), onClick: () => openSession(id) }, t("打开会话")))));
     }
 
+    /** Follow only the deadline of the pending question this card represents. */
+    function useAutoRejectSeconds(item) {
+      const subscribe = React.useCallback(
+        (notify) => (typeof item.subscribeAutoReject === "function" ? item.subscribeAutoReject(notify) : () => {}),
+        [item.key, item.subscribeAutoReject],
+      );
+      const read = React.useCallback(
+        () => (typeof item.autoRejectSeconds === "function" ? item.autoRejectSeconds() : null),
+        [item.key, item.autoRejectSeconds],
+      );
+      return React.useSyncExternalStore(subscribe, read);
+    }
+
     /**
      * Inline informed-approval card for one session's pending interaction.
      * Always shows tool name, reason, and live command/plan detail when available,
@@ -8227,6 +8275,7 @@ button.sk-pin-open::after{content:"";position:absolute;inset:0}
       const [errorText, setErrorText] = React.useState("");
       const [openedPlan, setOpenedPlan] = React.useState(null);
       const [remembered, setRemembered] = React.useState(null);
+      const autoRejectSeconds = useAutoRejectSeconds(item);
       const planOpen = Boolean(item.planMarkdown && openedPlan?.key === item.key && openedPlan.text === item.planMarkdown);
       const remember = Boolean(item.alwaysReject && remembered?.key === item.key && remembered.subject === item.subject?.name);
       const needsToolCall = item.kind === "approval";
@@ -8262,9 +8311,13 @@ button.sk-pin-open::after{content:"";position:absolute;inset:0}
       const notify = (text, tone) => {
         if (typeof pushToast === "function") pushToast(text, tone);
       };
+      const holdAutoReject = () => {
+        if (typeof item.holdAutoReject === "function") item.holdAutoReject();
+      };
 
       const act = async (action) => {
         if (busyAction || settled || (action !== "reject" && action !== "alwaysReject" && !canApprove)) return;
+        holdAutoReject();
         setBusyAction(action);
         setErrorText("");
         const result = await settleInteraction(item, action);
@@ -8287,6 +8340,10 @@ button.sk-pin-open::after{content:"";position:absolute;inset:0}
         className: cx("sk-approval-card", !item.canAct && "is-passive", compact && "is-compact", settled && "is-settled"),
         "data-interaction-key": item.key,
         "aria-busy": Boolean(busyAction) || undefined,
+        onMouseMove: holdAutoReject,
+        onFocusCapture: holdAutoReject,
+        onKeyDownCapture: holdAutoReject,
+        onClickCapture: holdAutoReject,
       },
         h("div", { className: "sk-approval-head" },
           h("span", { className: "sk-approval-badge" },
@@ -8353,7 +8410,8 @@ button.sk-pin-open::after{content:"";position:absolute;inset:0}
                 type: "button",
                 disabled: Boolean(busyAction) || !liveAnswerable,
                 onClick: () => act(remember ? "alwaysReject" : "reject"),
-              }, busyAction === "reject" || busyAction === "alwaysReject" ? t("处理中…") : remember ? t("始终拒绝") : item.rejectLabel || t("拒绝"))
+              }, busyAction === "reject" || busyAction === "alwaysReject" ? t("处理中…") : remember ? t("始终拒绝")
+                : autoRejectSeconds === null ? item.rejectLabel || t("拒绝") : t("拒绝 ({0}s)", [autoRejectSeconds]))
             : null,
           item.canAct && item.always && !item.alwaysReject
             ? h("button", {
@@ -8416,6 +8474,9 @@ button.sk-pin-open::after{content:"";position:absolute;inset:0}
           role: "dialog",
           "aria-modal": "true",
           "aria-labelledby": titleId,
+          onMouseMove: () => current.holdAutoReject?.(),
+          onFocusCapture: () => current.holdAutoReject?.(),
+          onKeyDownCapture: () => current.holdAutoReject?.(),
         },
           h("div", { className: "sk-approval-modal-head" },
             h("h3", { id: titleId }, h(Icon, { name: "alert", size: 16 }), t("看板审批")),

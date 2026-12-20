@@ -79,6 +79,21 @@ function questionCanAnswer(pending) {
   return true;
 }
 
+// DSH 0.3.0-rc.3 lets a blocking question carry a Host-enforced deadline. The
+// snapshot also exposes `hold()`: calling it while the user is reading or
+// acting on the card disables expiry without answering. Older hosts and plain
+// carriers omit autoReject, so every helper stays optional.
+function pendingAutoReject(pending) {
+  if (!pending || typeof pending !== "object" || typeof pending.snapshot !== "function") return null;
+  try {
+    const autoReject = pending.snapshot()?.autoReject;
+    return autoReject && Number.isFinite(autoReject.remainingMs) && typeof autoReject.hold === "function"
+      ? autoReject : null;
+  } catch {
+    return null;
+  }
+}
+
 // PendingQuestion can gain or lose its answer channel without a new
 // SessionStatus map. Follow only availability, not its one-second countdown.
 function useQuestionUpdates(statuses, active = true) {
@@ -198,6 +213,25 @@ function describePendingInteraction(pending, sessionId, title, extra = {}) {
     allow: null,
     reject: null,
     always: null,
+    autoRejectSeconds: () => {
+      const deadline = pendingAutoReject(pending);
+      return deadline ? Math.max(0, Math.ceil(deadline.remainingMs / 1000)) : null;
+    },
+    holdAutoReject: () => {
+      const deadline = pendingAutoReject(pending);
+      if (!deadline) return false;
+      try {
+        deadline.hold();
+        return true;
+      } catch {
+        return false;
+      }
+    },
+    subscribeAutoReject: (notify) => {
+      if (!pending || typeof pending !== "object" || typeof pending.subscribe !== "function") return () => {};
+      const stop = pending.subscribe(() => notify());
+      return typeof stop === "function" ? stop : () => {};
+    },
   };
   if (!pending || typeof pending !== "object" || (pending.sessionId !== undefined && pending.sessionId !== id) ||
       Array.isArray(pending.review)) return base;

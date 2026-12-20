@@ -2022,6 +2022,44 @@ test("DSH rc.2 only offers CUA decisions named in this request and separates sys
   assert.deepEqual(sent, ["Allow for this session", "Always deny", "Deny"]);
 });
 
+test("DSH rc.3 blocking-question deadlines show a countdown and hold when the card is attended", async () => {
+  const { plugin } = loadClient({}, { inspect: true });
+  let held = 0;
+  let autoReject = { remainingMs: 30_500, hold() { held += 1; autoReject = undefined; } };
+  let listener;
+  let unsubscribed = 0;
+  const pending = {
+    kind: "question", key: "question:deadline", sessionId: "deadline-session",
+    questions: [{
+      id: "cua-app-access", question: "Allow?", detail: "Scope",
+      intent: { kind: "approval", approve: "Allow once", reject: "Deny", subject: { name: "Fixture" }, always: "Always allow" },
+      options: [{ label: "Deny" }, { label: "Allow once" }, { label: "Always allow" }],
+    }],
+    snapshot: () => ({ channel: "waterfall", closed: false, autoReject }),
+    subscribe: (notify) => { listener = notify; return () => { listener = null; unsubscribed += 1; }; },
+    answer: () => {},
+  };
+  const item = plugin.describePendingInteraction(pending, "deadline-session", "Fixture");
+  assert.equal(item.autoRejectSeconds(), 31);
+  const card = plugin.PendingInteractionCard({ item, openSession() {}, pushToast() {} });
+  const reject = [...elements(card)].find((node) => node.type === "button" && renderedText(node) === "拒绝 (31s)");
+  assert.ok(reject);
+  let notified = 0;
+  const stop = item.subscribeAutoReject(() => { notified += 1; });
+  listener();
+  assert.equal(notified, 1);
+  stop();
+  assert.equal(unsubscribed, 1);
+  card.props.onMouseMove();
+  assert.equal(held, 1);
+  assert.equal(item.autoRejectSeconds(), null);
+  assert.equal(item.holdAutoReject(), false);
+  const legacy = plugin.describePendingInteraction({ ...pending, snapshot: () => ({ channel: "waterfall", closed: false }) }, "deadline-session", "Fixture");
+  assert.equal(legacy.autoRejectSeconds(), null);
+  assert.equal(legacy.holdAutoReject(), false);
+  legacy.subscribeAutoReject(() => {})();
+});
+
 test("approval previews identify the execution host and disable grants for incomplete or mismatched receipts", async () => {
   let toolCall;
   const { plugin } = loadClient({}, { inspect: true, fetch: async () => ({

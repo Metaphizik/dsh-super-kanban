@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.12.8] - 2026-12-20
+
+- 增加 DSH 0.3.0-rc.3 与 0.3.0-rc.4 支持，宿主范围精确列出这两个预发布版。在 macOS 桌面包 0.3.0-rc.4 的隔离 Web profile 中验证插件加载、侧栏入口、读取看板、扫描真实会话日志、新建任务和打开详情。
+- 看板内审批适配 DSH 0.3.0-rc.3 的阻塞问题超时：有自动拒绝期限时在拒绝按钮显示倒计时，鼠标移动、聚焦、按键或提交决定时通知宿主保留该请求，避免查看详情期间被自动拒绝。旧版宿主没有该期限时界面不变。
+
+English. Support DSH 0.3.0-rc.3 and 0.3.0-rc.4, and follow the Host deadline on blocking questions: show its countdown on the in-board reject button and hold the request while the user is attending the card or settling a decision.
+
 ## [0.12.7] - 2026-12-14
 
 - 本次从公开版 0.12.5 升级，包含未单独发布的 0.12.6 开发版改动。
@@ -693,7 +700,8 @@ workspace into a maintainable task board.
   v0.5.0 model requests go through the DSH native model service — see the
   current SECURITY.md.)*
 
-[Unreleased]: https://github.com/topmindspace/dsh-super-kanban/compare/v0.12.7...HEAD
+[Unreleased]: https://github.com/topmindspace/dsh-super-kanban/compare/v0.12.8...HEAD
+[0.12.8]: https://github.com/topmindspace/dsh-super-kanban/compare/v0.12.7...v0.12.8
 [0.12.7]: https://github.com/topmindspace/dsh-super-kanban/compare/v0.12.5...v0.12.7
 [0.12.5]: https://github.com/topmindspace/dsh-super-kanban/compare/v0.12.4...v0.12.5
 [0.12.4]: https://github.com/topmindspace/dsh-super-kanban/compare/v0.12.3...v0.12.4

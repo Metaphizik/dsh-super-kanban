@@ -170,7 +170,7 @@ test("future releases must exclude next-minor prereleases in the builder and the
     assert.ok(runCheckVersion({ root }).failures.some((failure) => failure.includes("<0.3.0-0")));
     fs.writeFileSync(output, raw);
   }
-  const verified = `${safe} || 0.3.0-rc.1 || 0.3.0-rc.2`;
+  const verified = `${safe} || 0.3.0-rc.1 || 0.3.0-rc.2 || 0.3.0-rc.3 || 0.3.0-rc.4`;
   next.engines = { ...pkg.engines, dsh: verified };
   fs.writeFileSync(path.join(root, "package.json"), JSON.stringify(next));
   const valid = run(`--commit=${COMMIT_B}`);

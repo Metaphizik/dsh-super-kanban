@@ -5,6 +5,19 @@ function renderSessionActions(sessions, openSession, label = t("待处理会话"
       h("button", { className: "sk-btn", type: "button", "aria-label": t("打开会话：{0}（{1}）", [title, label]), onClick: () => openSession(id) }, t("打开会话")))));
 }
 
+/** Follow only the deadline of the pending question this card represents. */
+function useAutoRejectSeconds(item) {
+  const subscribe = React.useCallback(
+    (notify) => (typeof item.subscribeAutoReject === "function" ? item.subscribeAutoReject(notify) : () => {}),
+    [item.key, item.subscribeAutoReject],
+  );
+  const read = React.useCallback(
+    () => (typeof item.autoRejectSeconds === "function" ? item.autoRejectSeconds() : null),
+    [item.key, item.autoRejectSeconds],
+  );
+  return React.useSyncExternalStore(subscribe, read);
+}
+
 /**
  * Inline informed-approval card for one session's pending interaction.
  * Always shows tool name, reason, and live command/plan detail when available,
@@ -16,6 +29,7 @@ function PendingInteractionCard({ item, openSession, pushToast, onSettled, compa
   const [errorText, setErrorText] = React.useState("");
   const [openedPlan, setOpenedPlan] = React.useState(null);
   const [remembered, setRemembered] = React.useState(null);
+  const autoRejectSeconds = useAutoRejectSeconds(item);
   const planOpen = Boolean(item.planMarkdown && openedPlan?.key === item.key && openedPlan.text === item.planMarkdown);
   const remember = Boolean(item.alwaysReject && remembered?.key === item.key && remembered.subject === item.subject?.name);
   const needsToolCall = item.kind === "approval";
@@ -51,9 +65,13 @@ function PendingInteractionCard({ item, openSession, pushToast, onSettled, compa
   const notify = (text, tone) => {
     if (typeof pushToast === "function") pushToast(text, tone);
   };
+  const holdAutoReject = () => {
+    if (typeof item.holdAutoReject === "function") item.holdAutoReject();
+  };
 
   const act = async (action) => {
     if (busyAction || settled || (action !== "reject" && action !== "alwaysReject" && !canApprove)) return;
+    holdAutoReject();
     setBusyAction(action);
     setErrorText("");
     const result = await settleInteraction(item, action);
@@ -76,6 +94,10 @@ function PendingInteractionCard({ item, openSession, pushToast, onSettled, compa
     className: cx("sk-approval-card", !item.canAct && "is-passive", compact && "is-compact", settled && "is-settled"),
     "data-interaction-key": item.key,
     "aria-busy": Boolean(busyAction) || undefined,
+    onMouseMove: holdAutoReject,
+    onFocusCapture: holdAutoReject,
+    onKeyDownCapture: holdAutoReject,
+    onClickCapture: holdAutoReject,
   },
     h("div", { className: "sk-approval-head" },
       h("span", { className: "sk-approval-badge" },
@@ -142,7 +164,8 @@ function PendingInteractionCard({ item, openSession, pushToast, onSettled, compa
             type: "button",
             disabled: Boolean(busyAction) || !liveAnswerable,
             onClick: () => act(remember ? "alwaysReject" : "reject"),
-          }, busyAction === "reject" || busyAction === "alwaysReject" ? t("处理中…") : remember ? t("始终拒绝") : item.rejectLabel || t("拒绝"))
+          }, busyAction === "reject" || busyAction === "alwaysReject" ? t("处理中…") : remember ? t("始终拒绝")
+            : autoRejectSeconds === null ? item.rejectLabel || t("拒绝") : t("拒绝 ({0}s)", [autoRejectSeconds]))
         : null,
       item.canAct && item.always && !item.alwaysReject
         ? h("button", {
@@ -205,6 +228,9 @@ function ApprovalModal({ items, initialKey, openSession, pushToast, returnFocus,
       role: "dialog",
       "aria-modal": "true",
       "aria-labelledby": titleId,
+      onMouseMove: () => current.holdAutoReject?.(),
+      onFocusCapture: () => current.holdAutoReject?.(),
+      onKeyDownCapture: () => current.holdAutoReject?.(),
     },
       h("div", { className: "sk-approval-modal-head" },
         h("h3", { id: titleId }, h(Icon, { name: "alert", size: 16 }), t("看板审批")),

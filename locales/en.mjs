@@ -1920,6 +1920,7 @@ export default Object.freeze({
   "等待权限审批": "Waiting for permission approval",
   "允许一次": "Allow once",
   "拒绝": "Reject",
+  "拒绝 ({0}s)": "Reject ({0}s)",
   "批准方案": "Approve plan",
   "允许": "Allow",
   "始终允许": "Always allow",
