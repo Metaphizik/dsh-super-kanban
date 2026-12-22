@@ -20,7 +20,7 @@ DSH 当前**没有内置的公共插件商店**。它的插件分发有四种官
 | 分发物 | 地址 / 名称 | 状态 |
 | --- | --- | --- |
 | 市场索引（Discover 用） | `https://topmindspace.github.io/dsh-super-kanban/index.json` | 已上线（GitHub Pages，经典「从分支部署」：`main` 分支 `/docs`；发布前生成索引并与版本一起提交） |
-| npm 包 | `dsh-super-kanban`（npm latest） | 由 GitHub Actions 在打 tag 时自动发布（需仓库 Secret `NPM_TOKEN`） |
+| npm 包 | `dsh-super-kanban`（npm latest） | 由 GitHub Actions 在打 tag 时自动发布（npm Trusted Publishing） |
 | Git 仓库 | `https://github.com/topmindspace/dsh-super-kanban` | 公开 |
 | 本地/手动安装 | 仓库内 `./install.sh` | 可用 |
 
@@ -147,7 +147,7 @@ git push --atomic origin HEAD:refs/heads/main "refs/tags/v$release_version"
 npm view "dsh-super-kanban@$release_version" version
 ```
 
-发布步骤通过仓库 Secret `NPM_TOKEN` 读取有发布权限的 npm 细粒度访问令牌。重跑相同 tag 时，已存在的版本只做核验，不重复推送：公开 npm 的 gitHead 必须等于 tag 的代码提交，下载的 tarball 字节数和 SHA-512 必须与通过文件清单检查的本地打包结果一致。发布前仅元数据明确返回 404 时允许首次发布。发布后等待公开索引和压缩包同步，遇到 404、限流或部分临时 HTTP 错误时，最多重试 10 次，累计等待 181 秒。提交号、包地址或完整性不符时立即停止。重跑同一标签，不移动标签或覆盖已有版本。
+首次打 tag 前，在 npm 包的 Trusted Publisher 中选择 GitHub Actions，绑定 `topmindspace/dsh-super-kanban` 的 `release.yml`，Environment 留空，仅允许 `npm publish`。发布任务通过 OIDC 获取短期凭证并生成来源证明。重跑相同 tag 时，已存在的版本只做核验，不重复推送：公开 npm 的 gitHead 必须等于 tag 的代码提交，下载的 tarball 字节数和 SHA-512 必须与通过文件清单检查的本地打包结果一致。发布前仅元数据明确返回 404 时允许首次发布。发布后等待公开索引和压缩包同步，遇到 404、限流或部分临时 HTTP 错误时，最多重试 10 次，累计等待 181 秒。提交号、包地址或完整性不符时立即停止。重跑同一标签，不移动标签或覆盖已有版本。
 
 ### 索引提交与校验
 

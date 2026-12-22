@@ -152,7 +152,7 @@ function main() {
     console.log(`  git push --atomic origin HEAD:refs/heads/main refs/tags/v${version}`);
     console.log("\nPushing the tag runs .github/workflows/release.yml: it re-runs the");
     console.log("checks, publishes to npm with provenance and creates the GitHub Release.");
-    console.log("NPM_TOKEN must be configured as a repository secret.");
+    console.log("Check the npm trusted publisher: topmindspace/dsh-super-kanban, release.yml.");
     return 0;
   } catch (error) {
     console.error(`\n✗ release aborted: ${error.message}`);
