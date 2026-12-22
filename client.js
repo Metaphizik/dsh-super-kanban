@@ -1553,6 +1553,12 @@ window.__ModuleLoader__.load({
   "AI 自动": "AI-generated",
   "标签": "Tags",
   "按标签筛选": "Filter by tag",
+  "已隐藏：{0}": "Hidden: {0}",
+  "隐藏带有以下标签的任务": "Hide tasks with any of these tags",
+  "选择要隐藏的标签": "Select a tag to hide",
+  "恢复显示：{0}": "Show again: {0}",
+  "例如：挂起、长期任务（每行一个）": "For example, On hold or Long term (one per line)",
+  "每行一个标签，最多 {0} 个，每个不超过 {1} 个字符": "One tag per line, up to {0} tags of {1} characters each",
   "全部标签": "All tags",
   "当前范围内匹配的任务都已归档。": "All matching tasks in this scope are archived.",
   "显示归档任务（{0}）": "Show archived tasks ({0})",
@@ -3114,7 +3120,7 @@ window.__ModuleLoader__.load({
         !taskRunningLabel(task) && !task.pendingSessions?.length;
     }
     /** 用户可锁定、避免被 AI 研判覆盖的任务字段（与 Host task.update 的 lockFields 对齐）。 */
-    const EDITABLE_FIELDS = Object.freeze(["title", "goal", "status", "priority", "progress"]);
+    const EDITABLE_FIELDS = Object.freeze(["title", "goal", "status", "priority", "progress", "tags"]);
     /**
      * 持久化文本上限，镜像 Host `server/store.mjs` 的 `TEXT_LIMITS`（导出常量，不在 client.js import）。
      * Host 已按这些上限截断；客户端表单 maxLength 必须一致，避免「输入被静默截断」。
@@ -3253,7 +3259,7 @@ window.__ModuleLoader__.load({
       get name() { return t("项目名称"); }, get title() { return t("标题"); }, get goal() { return t("目标"); }, get goalObject() { return t("目标"); }, get acceptanceCriteria() { return t("验收条件"); },
       get projectId() { return t("项目"); }, get notes() { return t("备注"); }, get dueDate() { return t("到期日"); }, get status() { return t("状态"); }, get priority() { return t("优先级"); },
       get progress() { return t("进度"); }, get archived() { return t("归档"); }, get workspaceId() { return t("自动归入的工作区"); },
-      get artifacts() { return t("交付物"); }, get subtasks() { return t("子任务列表"); }, get issues() { return t("问题列表"); },
+      get tags() { return t("标签"); }, get artifacts() { return t("交付物"); }, get subtasks() { return t("子任务列表"); }, get issues() { return t("问题列表"); },
     };
 
     const lockedFieldLabel = (field) => EDIT_FIELD_LABELS[field] || String(field || "");
@@ -4369,6 +4375,9 @@ window.__ModuleLoader__.load({
 /* filter popover (DSH menu style) */
 .sk-filter-popover{width:272px;padding:10px;gap:8px;border-radius:10px}
 .sk-filter-row{gap:4px}
+.sk-hidden-tags{display:flex;flex-wrap:wrap;gap:4px}
+.sk-task-tags{min-width:0;overflow-wrap:anywhere}
+.sk-edit-fields .sk-textarea[aria-invalid="true"]{border-color:var(--sk-amber)}
 .sk-filter-label{font-size:11px;color:color-mix(in srgb,var(--sk-ink) 45%,transparent);letter-spacing:0}
 .sk-filter-chips{gap:2px}
 .sk-filter-chips .sk-chip{height:28px;padding:0 8px;border:none;border-radius:6px;background:transparent;color:color-mix(in srgb,var(--sk-ink) 62%,transparent);font-size:12px}
@@ -9094,12 +9103,12 @@ button.sk-pin-open::after{content:"";position:absolute;inset:0}
         return () => { flight.current = null; };
       }, [task.id, task.createdAt]);
       const current = reply?.base === task.updatedAt && reply?.locks ? reply.locks : Array.isArray(task.lockedFields) ? task.lockedFields : [];
-      const known = [...EDITABLE_FIELDS, "subtasks", "artifacts", "issues", "tags", "keyFacts", "milestones", "nextSteps"];
+      const known = [...EDITABLE_FIELDS, "subtasks", "artifacts", "issues", "keyFacts", "milestones", "nextSteps"];
       const has = field => current.includes(field) || (field === "goal" && current.includes("goalObject"));
       // Keep a formerly protected legacy field's switch in place while it has keyboard focus.
       const fields = known.filter(field => EDITABLE_FIELDS.includes(field) || has(field) || reply?.touched === field);
       const label = field => ({
-        tags:t("标签"), keyFacts:t("关键事实"), milestones:t("里程碑"), nextSteps:t("下一步"),
+        keyFacts:t("关键事实"), milestones:t("里程碑"), nextSteps:t("下一步"),
       })[field] || lockedFieldLabel(field);
       const toggle = async field => {
         if (task.archived || blocked || flight.current || !fields.includes(field) || !beforeChange()) return;
@@ -9174,6 +9183,7 @@ button.sk-pin-open::after{content:"";position:absolute;inset:0}
         dueDate: task.dueDate || "",
         status: task.status || "backlog",
         priority: task.priority || "P2",
+        tags: (task.tags || []).join("\n"),
         progress: pct(task.progress),
       });
       const [draft, setDraft] = React.useState(currentEditValues);
@@ -9484,7 +9494,11 @@ button.sk-pin-open::after{content:"";position:absolute;inset:0}
         if (!pendingSave.current) setDraft((value) => ({ ...value, ...patch }));
       };
 
+      const editedTags = [...new Set(draft.tags.split(/\r?\n/).map(tag => tag.trim()).filter(Boolean))];
+      const invalidTags = Object.hasOwn(changes.patch, "tags") &&
+        (editedTags.length > TEXT_LIMITS.tags || editedTags.some(tag => tag.length > TEXT_LIMITS.tagText));
       const save = async () => {
+        if (invalidTags) return;
         if (pendingSave.current || missingRef.current || changes.conflicts.length) return;
         if (Object.hasOwn(changes.patch, "title") && !String(changes.patch.title || "").trim()) {
           pushToast(t("标题不能为空"), "error");
@@ -9500,6 +9514,10 @@ button.sk-pin-open::after{content:"";position:absolute;inset:0}
         try {
           const patch = Object.fromEntries(Object.entries(changes.patch).map(([field, value]) =>
             [field, typeof value === "string" ? value.trim() : value]));
+          if (Object.hasOwn(patch, "tags")) {
+            if (JSON.stringify(editedTags) === JSON.stringify(task.tags || [])) delete patch.tags;
+            else patch.tags = editedTags;
+          }
           const changed = Object.keys(patch);
           if (changed.length) await command("task.update", { id: task.id, patch,
             lockFields: changed.filter((field) => EDITABLE_FIELDS.includes(field)), expectedUpdatedAt: task.updatedAt });
@@ -9953,6 +9971,12 @@ button.sk-pin-open::after{content:"";position:absolute;inset:0}
                     h("label", { className: "sk-field" }, t("验收条件"),
                       h("textarea", { className: "sk-textarea", value: draft.acceptanceCriteria, maxLength: TEXT_LIMITS.acceptanceCriteria,
                         rows: 3, placeholder: t("写下可检查的结果或验证步骤"), onChange: (event) => update({ acceptanceCriteria: event.target.value }) })),
+                    h("label", { className: "sk-field" }, t("标签"),
+                      h("textarea", { className: "sk-textarea", "aria-label": t("标签"), rows: 2, value: draft.tags,
+                        "aria-invalid": invalidTags, placeholder: t("例如：挂起、长期任务（每行一个）"),
+                        onChange: event => update({ tags: event.target.value }) }),
+                      h("span", { className: "sk-note-tiny", role: invalidTags ? "alert" : undefined },
+                        t("每行一个标签，最多 {0} 个，每个不超过 {1} 个字符", [TEXT_LIMITS.tags, TEXT_LIMITS.tagText]))),
                     h(TaskPlanningFields, { values: draft, update, projects }),
                     h(
                       "div",
@@ -10123,6 +10147,9 @@ button.sk-pin-open::after{content:"";position:absolute;inset:0}
               h("details", { className: "sk-drawer-sec sk-drawer-fold sk-props-fold" },
                 h("summary", null, t("任务属性")),
                 h("div", { className: "sk-drawer-inline-props" },
+                  task.tags?.length ? h("div", { className: "sk-drawer-prop-row" },
+                    h("span", { className: "sk-drawer-prop-label" }, t("标签")),
+                    h("span", { className: "sk-task-tags" }, task.tags.join(listSeparator()))) : null,
                   h("div", { className: "sk-drawer-prop-row", "data-sk-reflow": "" },
                     h("span", { className: "sk-drawer-prop-label" }, t("优先级")),
                     roomy ? h(OptionPills, {
@@ -10318,7 +10345,7 @@ button.sk-pin-open::after{content:"";position:absolute;inset:0}
               ? h(
                   React.Fragment,
                   null,
-                  h("button", { type: "button", className: "sk-btn primary", onClick: save, disabled: saving || changes.conflicts.length > 0 }, saving ? t("保存中…") : t("保存")),
+                  h("button", { type: "button", className: "sk-btn primary", onClick: save, disabled: saving || invalidTags || changes.conflicts.length > 0 }, saving ? t("保存中…") : t("保存")),
                   h("button", { type: "button", className: "sk-btn ghost", disabled: saving, onClick: event => {
                     if (pendingSave.current) return;
                     saveOrigin.current = event.currentTarget;
@@ -11598,7 +11625,7 @@ button.sk-pin-open::after{content:"";position:absolute;inset:0}
     /* ================================ page ================================ */
 
     const FILTERS_KEY = "dsh-super-kanban:filters";
-    const EMPTY_FILTERS = { workspace: "", project: "", activity: "recent", running: false, priority: "", source: "", tools: [], tag: "", query: "", showArchived: false };
+    const EMPTY_FILTERS = { workspace: "", project: "", activity: "recent", running: false, priority: "", source: "", tools: [], tag: "", hiddenTags: [], query: "", showArchived: false };
 
     function readFilters(surface) {
       try {
@@ -11614,6 +11641,8 @@ button.sk-pin-open::after{content:"";position:absolute;inset:0}
           tools: Object.keys(TOOL_NAMES).filter((id) => (Array.isArray(parsed.tools) ? parsed.tools : [parsed.tool]).includes(id)),
           source: ["ai", "manual"].includes(parsed.source) ? parsed.source : "",
           tag: String(parsed.tag || ""),
+          hiddenTags: Array.isArray(parsed.hiddenTags)
+            ? [...new Set(parsed.hiddenTags.filter(tag => typeof tag === "string" && tag && tag !== parsed.tag))] : [],
           query: String(parsed.query || ""),
           showArchived: parsed.showArchived === true,
         };
@@ -16120,6 +16149,7 @@ button.sk-pin-open::after{content:"";position:absolute;inset:0}
 
     // Both actual rows and archive recovery must honor exactly the same non-archive filters.
     function boardTaskMatcher(filters, sessionId, currentOnly, scanIds, matchesSearch) {
+      const hiddenTags = new Set(filters.hiddenTags);
       const terms = filters.query.trim().toLowerCase().split(/\s+/).filter(Boolean);
       return (task) => {
         if (scanIds && !scanIds.has(task.id)) return false;
@@ -16130,6 +16160,7 @@ button.sk-pin-open::after{content:"";position:absolute;inset:0}
         if (filters.tools.length && !taskTools(task).some((key) => filters.tools.includes(key))) return false;
         if (filters.priority && task.priority !== filters.priority) return false;
         if (filters.tag && !(task.tags || []).includes(filters.tag)) return false;
+        if (hiddenTags.size && task.tags?.some(tag => hiddenTags.has(tag))) return false;
         if (filters.source) {
           const creation = cardCreationSource(task);
           const manualCreation = creation === "manual" || creation === "local-tool-manual";
@@ -16566,7 +16597,11 @@ button.sk-pin-open::after{content:"";position:absolute;inset:0}
         return Object.keys(TOOL_NAMES).filter(key => available.has(key));
       }, [tasks, filters.project, filters.workspace, filters.tools]);
       const hasTaskFilters = Boolean(filters.query.trim() || filters.running || filters.priority ||
-        filters.source || filters.tools.length || filters.tag || filters.showArchived || (filters.project && filters.workspace));
+        filters.source || filters.tools.length || filters.tag || filters.hiddenTags.length || filters.showArchived || (filters.project && filters.workspace));
+      const selectTag = (tag) => setFilters(value => ({ ...value, tag: value.tag === tag ? "" : tag,
+        hiddenTags: value.hiddenTags.filter(hidden => hidden !== tag) }));
+      const toggleHiddenTag = (tag) => setFilters(value => ({ ...value, tag: value.tag === tag ? "" : value.tag,
+        hiddenTags: value.hiddenTags.includes(tag) ? value.hiddenTags.filter(hidden => hidden !== tag) : [...value.hiddenTags, tag] }));
       const clearFilters = () => setFilters(({ project, workspace, activity }) => ({ ...EMPTY_FILTERS, project, workspace: project ? "" : workspace, activity }));
       const tags = React.useMemo(() => {
         const available = allTags(filters.showArchived ? tasks : tasks.filter((task) => !task.archived));
@@ -16590,8 +16625,11 @@ button.sk-pin-open::after{content:"";position:absolute;inset:0}
           const workspaceGone = Boolean(current.workspace) && workspaceKnown && !workspaceFilterIds.has(current.workspace);
           const tagGone = Boolean(current.tag) && tagsKnown && !tags.includes(current.tag);
           const projectGone = current.project && current.project !== "__none" && !projects.some((project) => project.id === current.project);
-          if (!workspaceGone && !tagGone && !projectGone) return current;
-          return { ...current, workspace: workspaceGone ? "" : current.workspace, tag: tagGone ? "" : current.tag, project: projectGone ? "" : current.project };
+          const hiddenTags = tagsKnown && current.hiddenTags.length
+            ? current.hiddenTags.filter(tag => tags.includes(tag) || data.tasks.some(task => task.archived && task.tags?.includes(tag)))
+            : current.hiddenTags;
+          if (!workspaceGone && !tagGone && !projectGone && hiddenTags.length === current.hiddenTags.length) return current;
+          return { ...current, hiddenTags, workspace: workspaceGone ? "" : current.workspace, tag: tagGone ? "" : current.tag, project: projectGone ? "" : current.project };
         });
       }, [data, workspaceFilterIds, tags, projects]);
 
@@ -17367,6 +17405,8 @@ button.sk-pin-open::after{content:"";position:absolute;inset:0}
       if (filters.priority) activeFilterPills.push({ key: "priority", label: t("优先级：{0}", [filters.priority]), clear: () => setFilters((v) => ({ ...v, priority: "" })) });
       if (filters.source) activeFilterPills.push({ key: "source", label: filters.source === "ai" ? t("自动建卡") : t("手动建卡"), clear: () => setFilters((v) => ({ ...v, source: "" })) });
       if (filters.tag) activeFilterPills.push({ key: "tag", label: t("标签：{0}", [filters.tag]), clear: () => setFilters((v) => ({ ...v, tag: "" })) });
+      if (filters.hiddenTags.length) activeFilterPills.push({ key: "hiddenTags", label: t("已隐藏：{0}", [filters.hiddenTags.join(listSeparator())]),
+        clear: () => setFilters(value => ({ ...value, hiddenTags: [] })) });
       if (filters.tools.length) activeFilterPills.push({ key: "tools", label: t("工具：{0}", [filters.tools.map((id) => toolNameOf(id)).join(" · ")]), clear: () => setFilters((v) => ({ ...v, tools: [] })) });
       if (filters.running) activeFilterPills.push({ key: "running", label: t("仅运行中"), clear: () => setFilters((v) => ({ ...v, running: false })) });
       if (filters.showArchived) activeFilterPills.push({ key: "archived", label: t("含归档"), clear: () => setFilters((v) => ({ ...v, showArchived: false })) });
@@ -17594,17 +17634,26 @@ button.sk-pin-open::after{content:"";position:absolute;inset:0}
                               label: t("按标签筛选"),
                               value: filters.tag,
                               compact: true,
-                              onChange: (tag) => setFilters((value) => ({ ...value, tag: value.tag === tag ? "" : tag })),
+                              onChange: selectTag,
                               options: [{ value: "", label: t("全部") }, ...tags.map((tag) => ({ value: tag, label: tag }))],
                             })
                           : h(
                               "select",
-                              { className: "sk-select sk-select-full", "aria-label": t("按标签筛选"), value: filters.tag, onChange: (event) => setFilters((value) => ({ ...value, tag: event.target.value })) },
+                              { className: "sk-select sk-select-full", "aria-label": t("按标签筛选"), value: filters.tag, onChange: (event) => selectTag(event.target.value) },
                               h("option", { value: "" }, t("全部标签")),
                               tags.map((tag) => h("option", { key: tag, value: tag }, tag)),
                             ),
                       )
-                    : null),
+                    : null,
+                  tags.length || filters.hiddenTags.length ? h("div", { className: "sk-filter-row" },
+                    h("label", { className: "sk-filter-label" }, t("隐藏带有以下标签的任务"),
+                      h("select", { className: "sk-select sk-select-full", "aria-label": t("选择要隐藏的标签"), value: "",
+                        onChange: event => { if (event.target.value) toggleHiddenTag(event.target.value); } },
+                        h("option", { value: "" }, t("选择要隐藏的标签")),
+                        tags.filter(tag => !filters.hiddenTags.includes(tag)).map(tag => h("option", { key: tag, value: tag }, tag)))),
+                    filters.hiddenTags.length ? h("div", { className: "sk-hidden-tags" }, filters.hiddenTags.map(tag =>
+                      h("button", { type: "button", className: "sk-filter-pill", key: tag, "aria-label": t("恢复显示：{0}", [tag]),
+                        onClick: () => toggleHiddenTag(tag) }, h("span", null, tag), h(Icon, { name: "close", size: 11 })))) : null) : null),
                   h(
                     "div",
                     { className: "sk-filter-foot" },

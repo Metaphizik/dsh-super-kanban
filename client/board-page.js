@@ -182,6 +182,7 @@ function cardCreationSource(task) {
 
 // Both actual rows and archive recovery must honor exactly the same non-archive filters.
 function boardTaskMatcher(filters, sessionId, currentOnly, scanIds, matchesSearch) {
+  const hiddenTags = new Set(filters.hiddenTags);
   const terms = filters.query.trim().toLowerCase().split(/\s+/).filter(Boolean);
   return (task) => {
     if (scanIds && !scanIds.has(task.id)) return false;
@@ -192,6 +193,7 @@ function boardTaskMatcher(filters, sessionId, currentOnly, scanIds, matchesSearc
     if (filters.tools.length && !taskTools(task).some((key) => filters.tools.includes(key))) return false;
     if (filters.priority && task.priority !== filters.priority) return false;
     if (filters.tag && !(task.tags || []).includes(filters.tag)) return false;
+    if (hiddenTags.size && task.tags?.some(tag => hiddenTags.has(tag))) return false;
     if (filters.source) {
       const creation = cardCreationSource(task);
       const manualCreation = creation === "manual" || creation === "local-tool-manual";
@@ -628,7 +630,11 @@ function BoardPage(props) {
     return Object.keys(TOOL_NAMES).filter(key => available.has(key));
   }, [tasks, filters.project, filters.workspace, filters.tools]);
   const hasTaskFilters = Boolean(filters.query.trim() || filters.running || filters.priority ||
-    filters.source || filters.tools.length || filters.tag || filters.showArchived || (filters.project && filters.workspace));
+    filters.source || filters.tools.length || filters.tag || filters.hiddenTags.length || filters.showArchived || (filters.project && filters.workspace));
+  const selectTag = (tag) => setFilters(value => ({ ...value, tag: value.tag === tag ? "" : tag,
+    hiddenTags: value.hiddenTags.filter(hidden => hidden !== tag) }));
+  const toggleHiddenTag = (tag) => setFilters(value => ({ ...value, tag: value.tag === tag ? "" : value.tag,
+    hiddenTags: value.hiddenTags.includes(tag) ? value.hiddenTags.filter(hidden => hidden !== tag) : [...value.hiddenTags, tag] }));
   const clearFilters = () => setFilters(({ project, workspace, activity }) => ({ ...EMPTY_FILTERS, project, workspace: project ? "" : workspace, activity }));
   const tags = React.useMemo(() => {
     const available = allTags(filters.showArchived ? tasks : tasks.filter((task) => !task.archived));
@@ -652,8 +658,11 @@ function BoardPage(props) {
       const workspaceGone = Boolean(current.workspace) && workspaceKnown && !workspaceFilterIds.has(current.workspace);
       const tagGone = Boolean(current.tag) && tagsKnown && !tags.includes(current.tag);
       const projectGone = current.project && current.project !== "__none" && !projects.some((project) => project.id === current.project);
-      if (!workspaceGone && !tagGone && !projectGone) return current;
-      return { ...current, workspace: workspaceGone ? "" : current.workspace, tag: tagGone ? "" : current.tag, project: projectGone ? "" : current.project };
+      const hiddenTags = tagsKnown && current.hiddenTags.length
+        ? current.hiddenTags.filter(tag => tags.includes(tag) || data.tasks.some(task => task.archived && task.tags?.includes(tag)))
+        : current.hiddenTags;
+      if (!workspaceGone && !tagGone && !projectGone && hiddenTags.length === current.hiddenTags.length) return current;
+      return { ...current, hiddenTags, workspace: workspaceGone ? "" : current.workspace, tag: tagGone ? "" : current.tag, project: projectGone ? "" : current.project };
     });
   }, [data, workspaceFilterIds, tags, projects]);
 
@@ -1429,6 +1438,8 @@ function BoardPage(props) {
   if (filters.priority) activeFilterPills.push({ key: "priority", label: t("优先级：{0}", [filters.priority]), clear: () => setFilters((v) => ({ ...v, priority: "" })) });
   if (filters.source) activeFilterPills.push({ key: "source", label: filters.source === "ai" ? t("自动建卡") : t("手动建卡"), clear: () => setFilters((v) => ({ ...v, source: "" })) });
   if (filters.tag) activeFilterPills.push({ key: "tag", label: t("标签：{0}", [filters.tag]), clear: () => setFilters((v) => ({ ...v, tag: "" })) });
+  if (filters.hiddenTags.length) activeFilterPills.push({ key: "hiddenTags", label: t("已隐藏：{0}", [filters.hiddenTags.join(listSeparator())]),
+    clear: () => setFilters(value => ({ ...value, hiddenTags: [] })) });
   if (filters.tools.length) activeFilterPills.push({ key: "tools", label: t("工具：{0}", [filters.tools.map((id) => toolNameOf(id)).join(" · ")]), clear: () => setFilters((v) => ({ ...v, tools: [] })) });
   if (filters.running) activeFilterPills.push({ key: "running", label: t("仅运行中"), clear: () => setFilters((v) => ({ ...v, running: false })) });
   if (filters.showArchived) activeFilterPills.push({ key: "archived", label: t("含归档"), clear: () => setFilters((v) => ({ ...v, showArchived: false })) });
@@ -1656,17 +1667,26 @@ function BoardPage(props) {
                           label: t("按标签筛选"),
                           value: filters.tag,
                           compact: true,
-                          onChange: (tag) => setFilters((value) => ({ ...value, tag: value.tag === tag ? "" : tag })),
+                          onChange: selectTag,
                           options: [{ value: "", label: t("全部") }, ...tags.map((tag) => ({ value: tag, label: tag }))],
                         })
                       : h(
                           "select",
-                          { className: "sk-select sk-select-full", "aria-label": t("按标签筛选"), value: filters.tag, onChange: (event) => setFilters((value) => ({ ...value, tag: event.target.value })) },
+                          { className: "sk-select sk-select-full", "aria-label": t("按标签筛选"), value: filters.tag, onChange: (event) => selectTag(event.target.value) },
                           h("option", { value: "" }, t("全部标签")),
                           tags.map((tag) => h("option", { key: tag, value: tag }, tag)),
                         ),
                   )
-                : null),
+                : null,
+              tags.length || filters.hiddenTags.length ? h("div", { className: "sk-filter-row" },
+                h("label", { className: "sk-filter-label" }, t("隐藏带有以下标签的任务"),
+                  h("select", { className: "sk-select sk-select-full", "aria-label": t("选择要隐藏的标签"), value: "",
+                    onChange: event => { if (event.target.value) toggleHiddenTag(event.target.value); } },
+                    h("option", { value: "" }, t("选择要隐藏的标签")),
+                    tags.filter(tag => !filters.hiddenTags.includes(tag)).map(tag => h("option", { key: tag, value: tag }, tag)))),
+                filters.hiddenTags.length ? h("div", { className: "sk-hidden-tags" }, filters.hiddenTags.map(tag =>
+                  h("button", { type: "button", className: "sk-filter-pill", key: tag, "aria-label": t("恢复显示：{0}", [tag]),
+                    onClick: () => toggleHiddenTag(tag) }, h("span", null, tag), h(Icon, { name: "close", size: 11 })))) : null) : null),
               h(
                 "div",
                 { className: "sk-filter-foot" },

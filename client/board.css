@@ -334,6 +334,9 @@
 /* filter popover (DSH menu style) */
 .sk-filter-popover{width:272px;padding:10px;gap:8px;border-radius:10px}
 .sk-filter-row{gap:4px}
+.sk-hidden-tags{display:flex;flex-wrap:wrap;gap:4px}
+.sk-task-tags{min-width:0;overflow-wrap:anywhere}
+.sk-edit-fields .sk-textarea[aria-invalid="true"]{border-color:var(--sk-amber)}
 .sk-filter-label{font-size:11px;color:color-mix(in srgb,var(--sk-ink) 45%,transparent);letter-spacing:0}
 .sk-filter-chips{gap:2px}
 .sk-filter-chips .sk-chip{height:28px;padding:0 8px;border:none;border-radius:6px;background:transparent;color:color-mix(in srgb,var(--sk-ink) 62%,transparent);font-size:12px}

@@ -278,7 +278,7 @@ window.__ModuleLoader__.load({
         !taskRunningLabel(task) && !task.pendingSessions?.length;
     }
     /** 用户可锁定、避免被 AI 研判覆盖的任务字段（与 Host task.update 的 lockFields 对齐）。 */
-    const EDITABLE_FIELDS = Object.freeze(["title", "goal", "status", "priority", "progress"]);
+    const EDITABLE_FIELDS = Object.freeze(["title", "goal", "status", "priority", "progress", "tags"]);
     /**
      * 持久化文本上限，镜像 Host `server/store.mjs` 的 `TEXT_LIMITS`（导出常量，不在 client.js import）。
      * Host 已按这些上限截断；客户端表单 maxLength 必须一致，避免「输入被静默截断」。
@@ -417,7 +417,7 @@ window.__ModuleLoader__.load({
       get name() { return t("项目名称"); }, get title() { return t("标题"); }, get goal() { return t("目标"); }, get goalObject() { return t("目标"); }, get acceptanceCriteria() { return t("验收条件"); },
       get projectId() { return t("项目"); }, get notes() { return t("备注"); }, get dueDate() { return t("到期日"); }, get status() { return t("状态"); }, get priority() { return t("优先级"); },
       get progress() { return t("进度"); }, get archived() { return t("归档"); }, get workspaceId() { return t("自动归入的工作区"); },
-      get artifacts() { return t("交付物"); }, get subtasks() { return t("子任务列表"); }, get issues() { return t("问题列表"); },
+      get tags() { return t("标签"); }, get artifacts() { return t("交付物"); }, get subtasks() { return t("子任务列表"); }, get issues() { return t("问题列表"); },
     };
 
     const lockedFieldLabel = (field) => EDIT_FIELD_LABELS[field] || String(field || "");
@@ -1574,7 +1574,7 @@ window.__ModuleLoader__.load({
     /* ================================ page ================================ */
 
     const FILTERS_KEY = "dsh-super-kanban:filters";
-    const EMPTY_FILTERS = { workspace: "", project: "", activity: "recent", running: false, priority: "", source: "", tools: [], tag: "", query: "", showArchived: false };
+    const EMPTY_FILTERS = { workspace: "", project: "", activity: "recent", running: false, priority: "", source: "", tools: [], tag: "", hiddenTags: [], query: "", showArchived: false };
 
     function readFilters(surface) {
       try {
@@ -1590,6 +1590,8 @@ window.__ModuleLoader__.load({
           tools: Object.keys(TOOL_NAMES).filter((id) => (Array.isArray(parsed.tools) ? parsed.tools : [parsed.tool]).includes(id)),
           source: ["ai", "manual"].includes(parsed.source) ? parsed.source : "",
           tag: String(parsed.tag || ""),
+          hiddenTags: Array.isArray(parsed.hiddenTags)
+            ? [...new Set(parsed.hiddenTags.filter(tag => typeof tag === "string" && tag && tag !== parsed.tag))] : [],
           query: String(parsed.query || ""),
           showArchived: parsed.showArchived === true,
         };

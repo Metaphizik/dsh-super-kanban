@@ -12,10 +12,15 @@ const exists = (relative) => fs.existsSync(path.join(ROOT, relative));
 
 test("npm release uses OIDC without a registry token", () => {
   const workflow = fs.readFileSync(path.join(ROOT, ".github/workflows/release.yml"), "utf8");
-  const publish = workflow.slice(workflow.indexOf("  publish:"));
-  assert.match(publish, /id-token: write/);
-  assert.match(publish, /npm install --global npm@11[.][0-9.]+[\s\S]*npm publish .*--provenance/);
-  assert.doesNotMatch(publish, /NODE_AUTH_TOKEN|NPM_TOKEN|registry-url:/);
+  const job = workflow.split(/^  publish:\s*$/m)[1]?.split(/^  [\w-]+:/m)[0];
+  assert.ok(job, "missing publish job");
+  const permissions = job.match(/^    permissions:\n((?:      .*\n)+)/m)?.[1] || "";
+  assert.match(permissions, /^      id-token: write\s*$/m);
+  const steps = job.split(/^      - /m).slice(1);
+  const install = steps.findIndex(step => /^        run: npm install --global npm@11\.21\.3(?:\s|$)/m.test(step));
+  const publish = steps.findIndex(step => /^          (?:if ! )?npm publish .*--provenance\b/m.test(step));
+  assert.ok(install >= 0 && publish > install, "install the pinned npm CLI before publishing");
+  assert.doesNotMatch(job, /NODE_AUTH_TOKEN|NPM_TOKEN|registry-url:/);
 });
 
 test("source install and uninstall preserve an existing non-link package and manifest", (t) => {

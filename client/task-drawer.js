@@ -76,12 +76,12 @@ function useFieldProtection({ task, beforeChange, onChanged, blocked }) {
     return () => { flight.current = null; };
   }, [task.id, task.createdAt]);
   const current = reply?.base === task.updatedAt && reply?.locks ? reply.locks : Array.isArray(task.lockedFields) ? task.lockedFields : [];
-  const known = [...EDITABLE_FIELDS, "subtasks", "artifacts", "issues", "tags", "keyFacts", "milestones", "nextSteps"];
+  const known = [...EDITABLE_FIELDS, "subtasks", "artifacts", "issues", "keyFacts", "milestones", "nextSteps"];
   const has = field => current.includes(field) || (field === "goal" && current.includes("goalObject"));
   // Keep a formerly protected legacy field's switch in place while it has keyboard focus.
   const fields = known.filter(field => EDITABLE_FIELDS.includes(field) || has(field) || reply?.touched === field);
   const label = field => ({
-    tags:t("标签"), keyFacts:t("关键事实"), milestones:t("里程碑"), nextSteps:t("下一步"),
+    keyFacts:t("关键事实"), milestones:t("里程碑"), nextSteps:t("下一步"),
   })[field] || lockedFieldLabel(field);
   const toggle = async field => {
     if (task.archived || blocked || flight.current || !fields.includes(field) || !beforeChange()) return;
@@ -156,6 +156,7 @@ function TaskDrawer({ task, missingSource = false, onDraftStatus, onDiscardDraft
     dueDate: task.dueDate || "",
     status: task.status || "backlog",
     priority: task.priority || "P2",
+    tags: (task.tags || []).join("\n"),
     progress: pct(task.progress),
   });
   const [draft, setDraft] = React.useState(currentEditValues);
@@ -466,7 +467,11 @@ function TaskDrawer({ task, missingSource = false, onDraftStatus, onDiscardDraft
     if (!pendingSave.current) setDraft((value) => ({ ...value, ...patch }));
   };
 
+  const editedTags = [...new Set(draft.tags.split(/\r?\n/).map(tag => tag.trim()).filter(Boolean))];
+  const invalidTags = Object.hasOwn(changes.patch, "tags") &&
+    (editedTags.length > TEXT_LIMITS.tags || editedTags.some(tag => tag.length > TEXT_LIMITS.tagText));
   const save = async () => {
+    if (invalidTags) return;
     if (pendingSave.current || missingRef.current || changes.conflicts.length) return;
     if (Object.hasOwn(changes.patch, "title") && !String(changes.patch.title || "").trim()) {
       pushToast(t("标题不能为空"), "error");
@@ -482,6 +487,10 @@ function TaskDrawer({ task, missingSource = false, onDraftStatus, onDiscardDraft
     try {
       const patch = Object.fromEntries(Object.entries(changes.patch).map(([field, value]) =>
         [field, typeof value === "string" ? value.trim() : value]));
+      if (Object.hasOwn(patch, "tags")) {
+        if (JSON.stringify(editedTags) === JSON.stringify(task.tags || [])) delete patch.tags;
+        else patch.tags = editedTags;
+      }
       const changed = Object.keys(patch);
       if (changed.length) await command("task.update", { id: task.id, patch,
         lockFields: changed.filter((field) => EDITABLE_FIELDS.includes(field)), expectedUpdatedAt: task.updatedAt });
@@ -935,6 +944,12 @@ function TaskDrawer({ task, missingSource = false, onDraftStatus, onDiscardDraft
                 h("label", { className: "sk-field" }, t("验收条件"),
                   h("textarea", { className: "sk-textarea", value: draft.acceptanceCriteria, maxLength: TEXT_LIMITS.acceptanceCriteria,
                     rows: 3, placeholder: t("写下可检查的结果或验证步骤"), onChange: (event) => update({ acceptanceCriteria: event.target.value }) })),
+                h("label", { className: "sk-field" }, t("标签"),
+                  h("textarea", { className: "sk-textarea", "aria-label": t("标签"), rows: 2, value: draft.tags,
+                    "aria-invalid": invalidTags, placeholder: t("例如：挂起、长期任务（每行一个）"),
+                    onChange: event => update({ tags: event.target.value }) }),
+                  h("span", { className: "sk-note-tiny", role: invalidTags ? "alert" : undefined },
+                    t("每行一个标签，最多 {0} 个，每个不超过 {1} 个字符", [TEXT_LIMITS.tags, TEXT_LIMITS.tagText]))),
                 h(TaskPlanningFields, { values: draft, update, projects }),
                 h(
                   "div",
@@ -1105,6 +1120,9 @@ function TaskDrawer({ task, missingSource = false, onDraftStatus, onDiscardDraft
           h("details", { className: "sk-drawer-sec sk-drawer-fold sk-props-fold" },
             h("summary", null, t("任务属性")),
             h("div", { className: "sk-drawer-inline-props" },
+              task.tags?.length ? h("div", { className: "sk-drawer-prop-row" },
+                h("span", { className: "sk-drawer-prop-label" }, t("标签")),
+                h("span", { className: "sk-task-tags" }, task.tags.join(listSeparator()))) : null,
               h("div", { className: "sk-drawer-prop-row", "data-sk-reflow": "" },
                 h("span", { className: "sk-drawer-prop-label" }, t("优先级")),
                 roomy ? h(OptionPills, {
@@ -1300,7 +1318,7 @@ function TaskDrawer({ task, missingSource = false, onDraftStatus, onDiscardDraft
           ? h(
               React.Fragment,
               null,
-              h("button", { type: "button", className: "sk-btn primary", onClick: save, disabled: saving || changes.conflicts.length > 0 }, saving ? t("保存中…") : t("保存")),
+              h("button", { type: "button", className: "sk-btn primary", onClick: save, disabled: saving || invalidTags || changes.conflicts.length > 0 }, saving ? t("保存中…") : t("保存")),
               h("button", { type: "button", className: "sk-btn ghost", disabled: saving, onClick: event => {
                 if (pendingSave.current) return;
                 saveOrigin.current = event.currentTarget;

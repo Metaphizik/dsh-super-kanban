@@ -8,6 +8,7 @@ import { projectTaskText, createTextProjection } from "../server/text-projection
 test("legacy text projection changes descriptions without changing task authority or evidence", () => {
   const task = {
     id: "t_opaque", title: "旧标题", origin: "auto", status: "done", progress: 100,
+    tags: ["旧标题", "挂起"], nextSteps: ["旧标题"],
     goal: { text: "旧目标", source: "session", status: "done" },
     ai: { reason: "旧标题", engine: "ai", confidence: 0.9, analyzedAt: "2028-01-01" },
     lockedFields: ["status"], review: { seq: 4 }, completionBasis: "session_goal",
@@ -20,6 +21,8 @@ test("legacy text projection changes descriptions without changing task authorit
   const before = structuredClone(task);
   const result = projectTaskText(task, { "旧标题": "Legacy title", "旧目标": "Legacy goal" });
   assert.equal(result.title, "Legacy title");
+  assert.deepEqual(result.tags, before.tags);
+  assert.deepEqual(result.nextSteps, ["Legacy title"]);
   assert.equal(result.goal.text, "Legacy goal");
   assert.equal(result.ai.reason, "Legacy title");
   assert.equal(result.ai.engine, "ai");

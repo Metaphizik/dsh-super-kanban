@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.12.9] - 2026-12-22
+
+- 任务详情支持编辑标签，每行一个，最多四个。手改标签可防止重新研判覆盖。筛选时可以隐藏多个标签，随时恢复，不改变任务状态。见 [#34](https://github.com/topmindspace/dsh-super-kanban/issues/34)。
+- 优化看板和侧栏在不同宽度下的扫描、重试按钮和空列标题布局。
+- 补充第三方插件市场仍选到旧版时的安装指引。DSH 0.3.0-rc.4 需要看板 0.12.8 或更新的兼容版。见 [#33](https://github.com/topmindspace/dsh-super-kanban/issues/33)。
+- 发版切换到 npm Trusted Publishing，保留来源证明和压缩包完整性校验。浏览器回归测试更新至 Playwright 1.66.0。
+
+English. Edit and protect task tags, hide multiple tags and restore cards without moving them. Scan and retry labels stay readable in narrow panes. The installation guide covers stale catalog versions on DSH rc.4. Tagged releases use npm trusted publishing.
+
 ## [0.12.8] - 2026-12-20
 
 - 任务标题旁新增会话状态图标，区分待处理、运行中、可能运行中、上一轮已完成、出错、中断、空闲、已归档和状态未知。图标不改变任务所在列，也不会被阻塞提示挤掉。列表、悬浮看板和任务详情使用相同规则。见 [#30](https://github.com/topmindspace/dsh-super-kanban/issues/30)。
@@ -702,7 +711,8 @@ workspace into a maintainable task board.
   v0.5.0 model requests go through the DSH native model service — see the
   current SECURITY.md.)*
 
-[Unreleased]: https://github.com/topmindspace/dsh-super-kanban/compare/v0.12.8...HEAD
+[Unreleased]: https://github.com/topmindspace/dsh-super-kanban/compare/v0.12.9...HEAD
+[0.12.9]: https://github.com/topmindspace/dsh-super-kanban/compare/v0.12.8...v0.12.9
 [0.12.8]: https://github.com/topmindspace/dsh-super-kanban/compare/v0.12.7...v0.12.8
 [0.12.7]: https://github.com/topmindspace/dsh-super-kanban/compare/v0.12.5...v0.12.7
 [0.12.5]: https://github.com/topmindspace/dsh-super-kanban/compare/v0.12.4...v0.12.5

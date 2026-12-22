@@ -65,3 +65,16 @@ test("source filters classify original creation, not the latest reviewer or the 
     for (const name of ["ai", "manual"]) assert.equal(match(task, name), type === name, JSON.stringify({ task, name }));
   }
 });
+
+test("hidden tags exclude matches even in archive recovery without hiding untagged cards", () => {
+  const f = { ...defaults, hiddenTags: ["later", "handoff"] };
+  const matches = matcher(f, null, false, null, search);
+  assert.equal(matches(sample), false);
+  assert.equal(matches({ ...sample, tags: ["other", "later"] }), false);
+  assert.equal(matches({ ...sample, tags: undefined }), true);
+  assert.equal(matches({ ...sample, tags: ["later today"] }), true);
+  assert.equal(archives([sample], matches, new Set(), f, 0, "board"), 0);
+  const selected = matcher({ ...f, tag: "work" }, null, false, null, search);
+  assert.equal(selected({ ...sample, tags: ["work", "later"] }), false);
+  assert.equal(selected({ ...sample, tags: ["work"] }), true);
+});
