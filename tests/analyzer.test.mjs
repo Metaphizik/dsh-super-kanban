@@ -285,9 +285,9 @@ test("a normally ended turn that requests a decision remains actionable", () => 
   assert.equal(result.completionBasis, null);
 });
 
-test("stale historical sessions settle out of review/interrupted/waiting_user attention", () => {
+test("stale historical sessions settle out of attention and only fresh interruptions stay actionable", () => {
   const staleAt = Date.now() - 12 * 86_400_000;
-  const recentAt = Date.now() - 2 * 3_600_000;
+  const recentAt = Date.now() - 30 * 60_000;
   const base = (overrides = {}) => ({
     id: "stale-fixture",
     title: "历史会话任务",
@@ -315,8 +315,14 @@ test("stale historical sessions settle out of review/interrupted/waiting_user at
 
   const recentCompleted = analyzeSessionRules(base({ lastActivityAt: recentAt })).tasks[0];
   assert.equal(recentCompleted.status, "in_progress");
-  assert.equal(recentCompleted.attention, "review");
+  assert.equal(recentCompleted.attention, null, "an ordinary completed turn does not ask for the user");
   assert.equal(recentCompleted.staleCompleted, false);
+
+  const recentDeliverable = analyzeSessionRules(base({
+    lastActivityAt: recentAt,
+    deliverables: [{ name: "report.md", kind: "deliverable", seq: 5 }],
+  })).tasks[0];
+  assert.equal(recentDeliverable.attention, "review", "an actual deliverable still waits for acceptance");
 
   const staleInterrupted = analyzeSessionRules(base({ lastTurnEnd: { seq: 6, kind: "interrupted" } })).tasks[0];
   assert.equal(staleInterrupted.status, "backlog");
@@ -358,12 +364,28 @@ test("polite closing remarks do not falsely trigger waiting_user and done goals 
   });
 
   const zhPolite = analyzeSessionRules(base()).tasks[0];
-  assert.equal(zhPolite.attention, "review");
+  assert.equal(zhPolite.attention, null);
 
   const enPolite = analyzeSessionRules(base({
     assistants: [{ seq: 3, text: "All changes are complete. If you need anything else, please let me know." }],
   })).tasks[0];
-  assert.equal(enPolite.attention, "review");
+  assert.equal(enPolite.attention, null);
+
+  const ruPolite = analyzeSessionRules(base({
+    assistants: [{ seq: 3, text: "Готово, всё обновлено. Если у вас возникнут вопросы, пишите, обращайтесь." }],
+  })).tasks[0];
+  assert.equal(ruPolite.attention, null);
+
+  for (const text of [
+    "Подтвердите, пожалуйста, выбор схемы: вариант A или B.",
+    "Нужно ваше решение: продолжать с текущим планом или переделать?",
+    "Укажите, пожалуйста, какой из вариантов выбрать.",
+    "Сообщите, если нужно продолжить с другим подходом.",
+    "Как дальше продолжаем?",
+  ]) {
+    const asked = analyzeSessionRules(base({ assistants: [{ seq: 3, text }] })).tasks[0];
+    assert.equal(asked.attention, "waiting_user", text);
+  }
 
   const doneGoal = analyzeSessionRules(base({
     goal: { text: "更新首页文案", status: "done" },
@@ -442,4 +464,65 @@ test("follow-up requirements and hypothetical failures stay out of reported issu
   assert.deepEqual(issueFor("<system-reminder>任务失败</system-reminder>"), [], "an injected notice is not owner feedback");
   assert.equal(issueFor("顺便补一下报错兜底，但按钮不一致")[0].severity, "medium",
     "a hypothetical error in the other clause does not inflate the reported issue");
+});
+
+test("routine tool errors inside a completed turn do not become issues or attention", () => {
+  const recentAt = Date.now() - 60_000;
+  const base = (overrides = {}) => ({
+    id: "tool-noise-fixture",
+    title: "Обычная рабочая сессия",
+    users: [{ seq: 2, text: "Проверь проект и исправь найденное" }],
+    assistants: [{ seq: 3, text: "Готово, всё исправлено и проверено." }],
+    todoSnapshots: [],
+    turnStarts: [{ seq: 1 }],
+    lastTurnEnd: { seq: 8, kind: "completed" },
+    lastActivityAt: recentAt,
+    isLive: false,
+    errors: [
+      { seq: 4, text: 'Error: engine "bing" returned 0 results', source: "tool" },
+      { seq: 5, text: "Error: tool call timed out after 30000ms", source: "tool" },
+      { seq: 6, text: "Error: old_string was not found", source: "tool" },
+    ],
+    toolCalls: [],
+    deliverables: [],
+    ...overrides,
+  });
+
+  const completed = analyzeSessionRules(base()).tasks[0];
+  assert.equal(completed.status, "in_progress");
+  assert.equal(completed.attention, null);
+  assert.deepEqual(completed.issues, [], "recovered tool errors are not unresolved problems");
+
+  const interrupted = analyzeSessionRules(base({
+    lastActivityAt: Date.now() - 30 * 86_400_000,
+    lastTurnEnd: { seq: 8, kind: "interrupted" },
+    errors: [{ seq: 8, text: "turn aborted", source: "turn" }],
+  })).tasks[0];
+  assert.equal(interrupted.attention, null, "old interrupted runs leave the attention queue");
+  assert.deepEqual(interrupted.issues, []);
+});
+
+test("only an error that ended the latest turn stays an actionable issue", () => {
+  const recentAt = Date.now() - 60_000;
+  const task = analyzeSessionRules({
+    id: "terminal-error-fixture",
+    title: "Сессия с ошибкой в конце хода",
+    users: [{ seq: 2, text: "Запусти обработку" }],
+    assistants: [],
+    todoSnapshots: [],
+    turnStarts: [{ seq: 1 }],
+    lastTurnEnd: { seq: 8, kind: "error" },
+    lastActivityAt: recentAt,
+    isLive: false,
+    errors: [
+      { seq: 5, text: "Error: search timed out after 30s", source: "tool" },
+      { seq: 8, text: "Error: model provider unavailable", source: "turn" },
+    ],
+    toolCalls: [],
+    deliverables: [],
+  }).tasks[0];
+  assert.equal(task.status, "blocked");
+  assert.equal(task.issues.length, 1);
+  assert.equal(task.issues[0].seq, 8);
+  assert.equal(task.issues[0].severity, "high");
 });

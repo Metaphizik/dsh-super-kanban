@@ -1552,7 +1552,8 @@ test("DSH rc.3+ CUA timeouts stay visible when the host completes the turn", t =
   assert.deepEqual(errors.map(event => [event.toolName, event.text]), timeouts.map(code => ["cua", "Error: " + code]));
   const [task] = analyzeSessionRules(parsed).tasks;
   assert.equal(task.status, "in_progress");
-  assert.equal(task.attention, "review");
+  assert.equal(task.attention, null, "routine CUA timeouts in a completed turn are not attention items");
+  assert.deepEqual(task.issues, [], "recovered tool errors are not unresolved issues");
   assert.equal(task.completionBasis, null);
 });
 

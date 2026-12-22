@@ -174,7 +174,7 @@ test("a later owner step in one turn supersedes the earlier checklist and assist
   assert.equal(source.extractSubtasks(parsed, { forceAll: true }).length, 1);
   const task = (await scan()).tasks[0];
   assert.equal(task.status, "in_progress");
-  assert.equal(task.attention, "review");
+  assert.equal(task.attention, null, "a normal completed turn stays off the attention queue in the Russian fork");
   assert.equal(task.completionBasis, null);
   assert.equal(task.progress, null);
   assert.ok(!task.keyFacts.some(fact => fact.kind === "progress"));

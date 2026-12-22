@@ -22,6 +22,12 @@ const DAY = 86_400_000;
  */
 export const STALE_SESSION_DAYS = 7;
 
+/**
+ * Local Russian fork: an interrupted/aborted turn only asks for attention while
+ * it is fresh. Old aborted runs stay on the board without lighting up the queue.
+ */
+export const INTERRUPTED_ATTENTION_HOURS = 2;
+
 /** Chinese negative/blocking phrases used to surface issues from human feedback. */
 const NEGATIVE_PATTERNS = [
   /还是不行/,
@@ -259,14 +265,18 @@ export function inferStatus(parsed) {
   let completionBasis = null;
   let staleCompleted = false;
   const stale = daysIdle > STALE_SESSION_DAYS;
+  const interruptedFresh = parsed.lastActivityAt > 0 && (Date.now() - parsed.lastActivityAt) <= INTERRUPTED_ATTENTION_HOURS * 3_600_000;
   const latestAssistant = parsed.assistants.at(-1);
   const latestReply = !lastIntentSeq || latestAssistant?.seq > lastIntentSeq ? latestAssistant?.text || "" : "";
   // Strip polite sign-off clauses like "如有问题请告知" so routine closings do not trigger waiting_user.
   const replyTail = latestReply
     .slice(-600)
     .replace(/(?:如(?:有|需)[^。！？!?\n]{0,18}|如果(?:你|您)?(?:有|需要|还有)[^。！？!?\n]{0,18})请(?:随时)?(?:告知|说明|联系|告诉我|反馈)/g, "")
-    .replace(/\b(?:if you (?:have|need)[^.!?\n]{0,40},?\s*)?please let me know\b/gi, "");
-  const requestsDecision = /(?:请(?:先)?(?:确认|选择|提供|告知|决定)|等待(?:你|用户)(?:确认|选择|回复)|(?:please|could you) (?:confirm|choose|provide|clarify))/i.test(replyTail);
+    .replace(/\b(?:if you (?:have|need)[^.!?\n]{0,40},?\s*)?please let me know\b/gi, "")
+    .replace(/(?:,?\s*)?(?:обращайтесь|пишите|спрашивайте|стучитесь)(?:\s*,?\s*если[^.!?\n]{0,60})?/giu, "")
+    .replace(/(?:если|когда)\s+(?:у вас|у тебя|вам|тебе|что-то|что-либо)[^.!?\n]{0,60}?(?:сообщите|дайте знать|напишите)[^.!?\n]{0,30}/giu, "");
+  const requestsDecision = /(?:请(?:先)?(?:确认|选择|提供|告知|决定)|等待(?:你|用户)(?:确认|选择|回复)|(?:please|could you) (?:confirm|choose|provide|clarify))/i.test(replyTail)
+    || /(?:подтверд(?:и|ите)|выбер(?:и|ите)|предоставьте|укажите|сообщите|решите|нужно ваше|нужен ваш|жду вашего|ждём вашего|ваше решение|какой вариант|какой из вариантов|подходит ли|согласны ли|хотите ли|продолжить ли|нужен ли|(?:скажите|напишите|сообщите),?\s+(?:как|что|какой|какая|какое|какие|когда|где|куда|зачем|почему|нужно ли|стоит ли|продолжать ли|делать ли|подходит ли)|(?:вы|вам) (?:нужно|необходимо) (?:выбрать|подтвердить|решить|указать|предоставить|определиться)|(?:выберите|выбери) (?:вариант|подход|из)|(?:нужно|необходимо) (?:ваше|твоё|твое) (?:решение|подтверждение|согласие|мнение)|(?:сообщите|скажите|напишите),?\s+(?:если|когда|какой|как|что|нужно ли|стоит ли)|(?:как|что) (?:дальше|делать|продолжать|продолжаем|поступаем|будем)[^.!?\n]{0,20}\?|ваш (?:выбор|ответ)\?)/iu.test(replyTail);
   if (discussionTurn) {
     status = "backlog";
     reason = t("本轮仅讨论方案，未计入任务进度");
@@ -284,7 +294,7 @@ export function inferStatus(parsed) {
     reason = t("DSH 会话目标受阻，需要处理后再继续");
   } else if (!lastTurnEnd) {
     status = stale ? "backlog" : "in_progress";
-    attention = parsed.hasOpenTurn && !stale ? "interrupted" : null;
+    attention = parsed.hasOpenTurn && !stale && interruptedFresh ? "interrupted" : null;
     reason = stale ? t("会话没有结束标记且已多日无活动") : t("会话没有完整的轮次结束标记");
   } else if (turnOutcome(lastTurnEnd.kind) === "error") {
     status = "blocked";
@@ -294,10 +304,12 @@ export function inferStatus(parsed) {
     reason = lastTurnEnd.kind === "max-tokens" ? t("本轮达到输出上限，请核对剩余工作")
       : ["aborted", "interrupted"].includes(lastTurnEnd.kind) ? (stale ? t("最后一轮被中止且已多日无活动") : t("最后一轮被中止"))
       : t("会话没有完整的轮次结束标记");
-    attention = stale ? null : "interrupted";
+    attention = stale || !interruptedFresh ? null : "interrupted";
   } else if (verificationPending || partialWork) {
     status = stale || parsed.goal?.status === "paused" ? "backlog" : "in_progress";
-    attention = stale ? null : requestsDecision ? "waiting_user" : "review";
+    // Unfinished checks are useful context, but only an explicit question to the
+    // user belongs in the attention queue. Do not flag every partial turn.
+    attention = stale ? null : requestsDecision ? "waiting_user" : null;
     reason = verificationPending ? t("验证尚未完成，暂不判定任务完成") : t("本轮已结束，任务完成情况待确认");
   } else if (parsed.goal?.status === "done" && !(todoFresh && (lastTodo.incomplete || pendingTodos))) {
     status = "done";
@@ -312,7 +324,7 @@ export function inferStatus(parsed) {
     reason = stale ? t("曾请求用户确认但已多日无活动") : t("最近回复请求用户确认或提供信息");
   } else if (todoFresh && lastTodo.incomplete) {
     status = stale ? "backlog" : "in_progress";
-    attention = stale ? null : "review";
+    attention = null;
     reason = t("会话待办记录不完整，不能判断整体进度。");
   } else if (todoFresh && pendingTodos > 0) {
     status = stale ? "backlog" : "in_progress";
@@ -329,10 +341,16 @@ export function inferStatus(parsed) {
     attention = null;
     staleCompleted = true;
     reason = t("本轮已结束且已多日无活动");
-  } else {
+  } else if (parsed.deliverables.length > 0) {
+    // Only an actual deliverable ready for acceptance warrants a review card.
+    // Ordinary completed turns stay on the board without lighting up attention.
     status = "in_progress";
     attention = "review";
-    reason = parsed.deliverables.length ? t("已有交付物，等待验收") : t("本轮已结束，任务完成情况待确认");
+    reason = t("已有交付物，等待验收");
+  } else {
+    status = "in_progress";
+    attention = null;
+    reason = t("本轮已结束，任务完成情况待确认");
   }
   return {
     status,
@@ -429,13 +447,17 @@ function negativeFeedbackIssues(parsed, decision, limit = 3) {
 }
 
 function errorIssues(parsed, decision, limit = 4) {
-  if (decision.status === "done") {
-    const turnError = parsed.errors.find((error) => error.source === "turn" && error.seq === parsed.lastTurnEnd?.seq);
-    if (!turnError) return [];
-  }
+  if (decision.status === "done") return [];
+  const end = parsed.lastTurnEnd;
+  if (!end) return [];
+  // Local Russian fork: routine tool errors are part of normal work. They are
+  // retried or handled inside the same turn and must not become issues or
+  // attention items. Only an error that actually ended the latest turn counts.
+  if (turnOutcome(end.kind) !== "error") return [];
   const issues = [];
   const seen = new Set();
   for (const error of [...parsed.errors].reverse()) {
+    if (error.seq !== end.seq) continue;
     const text = String(error.text || "").replace(/\s+/g, " ").trim();
     if (!text) continue;
     const key = text.slice(0, 60);
@@ -443,10 +465,10 @@ function errorIssues(parsed, decision, limit = 4) {
     seen.add(key);
     issues.push({
       text: clip(t("执行错误：{0}", [text]), 140),
-      severity: error.source === "turn" ? "high" : "medium",
+      severity: "high",
       seq: error.seq,
     });
-    if (issues.length >= limit) break;
+    if (issues.length >= Math.min(limit, 1)) break;
   }
   return issues;
 }
@@ -488,7 +510,7 @@ function buildReason(parsed, decision) {
     );
   }
   if (parsed.deliverables.length > 0) parts.push(t("{0} 次交付展示", [parsed.deliverables.length]));
-  if (parsed.errors.length > 0) parts.push(t("{0} 处错误记录", [parsed.errors.length]));
+  if (turnOutcome(parsed.lastTurnEnd?.kind) === "error" && parsed.errors.length > 0) parts.push(t("{0} 处错误记录", [parsed.errors.length]));
   if (parsed.isLive) parts.push(t("会话活跃"));
   return clip(parts.join("；"), 300);
 }
