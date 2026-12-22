@@ -1,7 +1,7 @@
 {
-  "name": "dsh-super-kanban",
-  "version": "0.12.9",
-  "description": "DSH AI 任务看板：从会话提取任务，跟踪进度和验收。 / AI task board for DSH: turn sessions into tasks, track progress, and review deliverables.",
+  "name": "dsh-super-kanban-ru",
+  "version": "0.12.9-ru.1",
+  "description": "Super Kanban — русская локальная версия ИИ-доски задач для DSH: превращает сессии в задачи, отслеживает прогресс и помогает принимать результаты. / Russian fork of dsh-super-kanban 0.12.9.",
   "type": "module",
   "main": "./index.mjs",
   "exports": {

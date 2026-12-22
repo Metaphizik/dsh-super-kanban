@@ -52,7 +52,9 @@ export const REQUIRED_FILES = [
   "uninstall.sh",
   "locale/en.json",
   "locale/zh.json",
+  "locale/ru.json",
   "locales/en.mjs",
+  "locales/ru.mjs",
   ".github/workflows/ci.yml",
   ".github/workflows/release.yml",
   ".github/dependabot.yml",
@@ -650,8 +652,8 @@ function checkCordisPatch(root, pkg, problem, note, failures) {
   if (source.includes("\t")) problem(`${patchPath}: must use spaces, not tabs`);
   if (!/^\s*-\s+insert:\s*$/mu.test(source)) problem(`${patchPath}: missing "- insert:" mapping`);
   if (!/^\s+-\s+id:\s*\S+/mu.test(source)) problem(`${patchPath}: missing "- id:" entry`);
-  if (!/^\s+name:\s*["']?dsh-super-kanban["']?\s*$/mu.test(source)) {
-    problem(`${patchPath}: must reference bundle name "dsh-super-kanban"`);
+  if (!/^\s+name:\s*["']?dsh-super-kanban(?:-ru)?["']?\s*$/mu.test(source)) {
+    problem(`${patchPath}: must reference bundle name "dsh-super-kanban-ru"`);
   }
   // `config:` is optional by design: the plugin reads its settings from the board
   // state, not from Cordis config, so a patch-level config would be dead config.

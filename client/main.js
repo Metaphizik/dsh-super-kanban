@@ -6,7 +6,7 @@
  * through /super-kanban/api/* and DSH's native client services. The distributable client.js is assembled from client/ with no runtime dependencies.
  */
 window.__ModuleLoader__.load({
-  id: "dsh-super-kanban",
+  id: "dsh-super-kanban-ru",
   factory: (require) => {
     const React = require("react");
     /* include:locale */

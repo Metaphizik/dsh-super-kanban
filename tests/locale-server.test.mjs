@@ -44,14 +44,19 @@ test("patch preference is a plain scalar and ignores expressions", () => {
   assert.equal(preferenceFromPatch("- id: locale\n  name: something\n"), null);
 });
 
-test("rules analysis follows both board languages without rewriting evidence", () => {
+test("rules analysis follows every board language without rewriting evidence", () => {
   const parsed = parsedSession();
   const chinese = runWithLanguage("zh-CN", () => analyzeSessionRules(parsed));
   const english = runWithLanguage("en", () => analyzeSessionRules(parsed));
+  const russian = runWithLanguage("ru-RU", () => analyzeSessionRules(parsed));
   assert.match(chinese.tasks[0].reason, /会话仍在进行中/);
   assert.match(english.tasks[0].reason, /Session is still active/);
+  assert.match(russian.tasks[0].reason, /Сессия всё ещё активна/);
   assert.ok(chinese.tasks[0].tags.includes("开发"));
   assert.ok(english.tasks[0].tags.includes("Development"));
+  assert.ok(russian.tasks[0].tags.includes("Разработка"));
+  assert.ok(russian.tasks[0].nextSteps.some((step) => /Завершите этот ход/.test(step)));
+  assert.equal(russian.tasks[0].evidence[0].quote, "请修复代码 /work/原文.js");
   assert.equal(chinese.tasks[0].evidence[0].quote, "请修复代码 /work/原文.js");
   assert.equal(english.tasks[0].evidence[0].quote, chinese.tasks[0].evidence[0].quote);
   assert.equal(english.tasks[0].evidence[0].text, parsed.evidence[0].text);
@@ -147,6 +152,9 @@ test("server generation stays Chinese by default and follows the stored or reque
   const staleStream = await call(initial, { route: "/events", search: "?locale=zh" });
   assert.equal(staleStream.status, 200);
   assert.match((await call(initial)).json.scan.message, /Scan finished/);
+  const russianView = await call(initial, { headers: { "x-super-kanban-locale": "ru" } });
+  assert.match(russianView.json.scan.message, /Сканирование завершено/);
+  assert.doesNotMatch(russianView.json.scan.message, /Scan finished/);
 
   fs.rmSync(path.join(home, "storages", "super-kanban"), { recursive: true, force: true });
   fs.mkdirSync(path.join(home, "profiles", "desktop"), { recursive: true });

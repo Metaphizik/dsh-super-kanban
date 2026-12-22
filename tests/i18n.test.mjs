@@ -3,7 +3,8 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import { execFileSync } from "node:child_process";
 import messages from "../locales/en.mjs";
-import { boardLanguage, createTranslator, normalizeLanguage, runWithLanguage, t } from "../server/i18n.mjs";
+import ruMessages from "../locales/ru.mjs";
+import { boardLanguage, catalogs, createTranslator, normalizeLanguage, runWithLanguage, t } from "../server/i18n.mjs";
 
 const placeholders = (value) => [...value.matchAll(/\{(\d+)\}/g)].map((m) => m[1]).sort();
 
@@ -23,16 +24,44 @@ test("English catalog is complete, readable and preserves every interpolation", 
   }
 });
 
-test("English is the fallback; Chinese remains lossless when explicitly selected", () => {
-  assert.equal(normalizeLanguage("ru-RU"), "en");
+test("Russian catalog mirrors every source key and preserves interpolations", () => {
+  const englishKeys = Object.keys(messages);
+  const russianKeys = Object.keys(ruMessages);
+  assert.deepEqual(russianKeys, englishKeys);
+  let cyrillic = 0;
+  for (const source of englishKeys) {
+    const russian = ruMessages[source];
+    assert.equal(typeof russian, "string", source);
+    assert.ok(russian.trim().length, source);
+    assert.doesNotMatch(russian, /\p{Script=Han}/u, source);
+    assert.deepEqual(placeholders(russian), placeholders(source), source);
+    if (/\p{Script=Cyrillic}/u.test(russian)) cyrillic++;
+  }
+  // Internal AI prompts stay in English; every user-facing string is translated.
+  assert.ok(cyrillic > 1950, `expected a complete Russian catalog, got ${cyrillic} Cyrillic entries`);
+});
+
+test("Russian is selected for ru tags; Chinese stays lossless; English is the fallback for others", () => {
+  assert.equal(normalizeLanguage("ru-RU"), "ru");
+  assert.equal(normalizeLanguage("RU"), "ru");
   assert.equal(normalizeLanguage("zh-CN"), "zh");
+  assert.equal(normalizeLanguage("de"), "en");
   assert.equal(boardLanguage(""), "zh");
   assert.equal(boardLanguage("zh-CN"), "zh");
+  assert.equal(boardLanguage("ru-RU"), "ru");
+  assert.equal(boardLanguage("ru"), "ru");
   assert.equal(boardLanguage("en-US"), "en");
   assert.equal(boardLanguage("ja"), "en");
   assert.equal(t("任务看板"), "任务看板");
   assert.equal(createTranslator(messages, "en")("任务看板"), "Task board");
   assert.equal(createTranslator(messages, "zh-CN")("任务看板"), "任务看板");
+  assert.equal(createTranslator(catalogs, "ru")("任务看板"), ruMessages["任务看板"]);
+  assert.equal(createTranslator(catalogs, "ru-RU")("任务看板"), ruMessages["任务看板"]);
+  assert.equal(createTranslator(catalogs, "en")("任务看板"), "Task board");
+  assert.equal(createTranslator(catalogs, "de")("任务看板"), "Task board");
+  assert.equal(createTranslator(catalogs, "ru")("任务看板"), "Доска задач");
+  // Missing Russian keys fall back to English, never to Chinese source text.
+  assert.equal(createTranslator({ en: { "缺失": "Missing" }, ru: {} }, "ru")("缺失"), "Missing");
   assert.equal(t("unknown source"), "unknown source");
   const inherited = Object.create({ injected: "bad" });
   assert.equal(createTranslator(inherited)("injected"), "injected");
@@ -43,6 +72,8 @@ test("interpolation is literal, preserves identifiers and never evaluates source
   assert.equal(translate("x{0}/{1}", ["$& ${alert(1)} <script>", "C:\\路径\\a.js"]), "C:\\路径\\a.js: $& ${alert(1)} <script>");
   assert.equal(translate("x{0}/{1}", ["a"]), "{1}: a");
   assert.equal(translate("x{0}/{1}", [null, 0]), "0: null");
+  const ru = createTranslator(catalogs, "ru");
+  assert.equal(ru("已保护「{0}」。", ["$& C:\\путь"]), ruMessages["已保护「{0}」。"].replace("{0}", () => "$& C:\\путь"));
 });
 
 test("the checked-in browser catalog and shared translator are reproducible", () => {
@@ -54,8 +85,11 @@ test("generated descriptions follow the board language and keep evidence verbati
   const data = "用户文件 /work/原文.js";
   assert.equal(runWithLanguage("zh", () => t(source)), source);
   assert.match(runWithLanguage("en", () => t(source)), /English.*verbatim evidence quotes/);
+  assert.match(runWithLanguage("ru", () => t(source)), /Write all generated descriptions in Russian/);
   assert.equal(runWithLanguage("zh", () => t("用户最新要求：{0}", [data])), `用户最新要求：${data}`);
   assert.equal(runWithLanguage("en", () => t("用户最新要求：{0}", [data])), `Latest user request: ${data}`);
+  assert.equal(runWithLanguage("ru", () => t("任务看板")), ruMessages["任务看板"]);
+  assert.equal(runWithLanguage("ru", () => t("用户最新要求：{0}", [data])), ruMessages["用户最新要求：{0}"].replace("{0}", data));
 });
 
 test("createTranslator tolerates null and non-object interpolation values", () => {

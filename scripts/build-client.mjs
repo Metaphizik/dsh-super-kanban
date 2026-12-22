@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import { randomUUID } from "node:crypto";
 import messages from "../locales/en.mjs";
+import ruMessages from "../locales/ru.mjs";
 import { boundedTodoProgress } from "../server/todo-progress.mjs";
 import { currentAcceptanceReceipt } from "../server/acceptance.mjs";
 import { createTranslator } from "../server/i18n.mjs";
@@ -23,13 +24,15 @@ const read = (name) => normalizeEol(fs.readFileSync(new URL(name, root), "utf8")
 const included = new Set();
 
 const locale = [
-  "    // English strings come from locales/en.mjs.",
+  "    // English strings come from locales/en.mjs; Russian from locales/ru.mjs (local fork).",
   `    const EN_MESSAGES = Object.freeze(${JSON.stringify(messages, null, 2)});`,
+  `    const RU_MESSAGES = Object.freeze(${JSON.stringify(ruMessages, null, 2)});`,
+  "    const MESSAGES = Object.freeze({ en: EN_MESSAGES, ru: RU_MESSAGES });",
   `    const createTranslator = ${createTranslator.toString()};`,
   "    let localeService = null;",
   "    const activeLanguage = () => localeService?.getSnapshot?.()?.active || (typeof document !== 'undefined' ? document.documentElement?.lang : '') || 'en';",
-  "    const t = createTranslator(EN_MESSAGES, activeLanguage);",
-  "    const displayLocale = () => /^zh(?:-|$)/i.test(activeLanguage()) ? 'zh-CN' : 'en';",
+  "    const t = createTranslator(MESSAGES, activeLanguage);",
+  "    const displayLocale = () => /^zh(?:-|$)/i.test(activeLanguage()) ? 'zh-CN' : /^ru(?:-|$)/i.test(activeLanguage()) ? 'ru-RU' : 'en';",
   "    function useActiveLanguage() {",
   "      return React.useSyncExternalStore(",
   "        (notify) => localeService?.subscribe?.(notify) || (() => {}),",
@@ -44,7 +47,7 @@ const locale = [
 ].join("\n");
 
 const output =
-  "// Generated from client/ and locales/en.mjs. Run npm run build:client after editing.\n" +
+  "// Generated from client/, locales/en.mjs and locales/ru.mjs (local Russian fork). Run npm run build:client after editing.\n" +
   read("main.js").replace(/^    \/\* include:([\w.-]+) \*\/$/gm, (_, name) => {
     if (name === "locale") return locale;
     if (name === "todo-progress") return "    " + boundedTodoProgress.toString();

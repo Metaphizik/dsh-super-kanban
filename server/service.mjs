@@ -35,14 +35,14 @@ import {
   setTaskAcceptanceCriteria,
 } from "./task-merge.mjs";
 import { createLocalSourceController } from "./local-source-commands.mjs";
-import messages from "../locales/en.mjs";
-import { createTranslator, currentLanguage, t, runWithLanguage } from "./i18n.mjs";
+import { catalogs, createTranslator, currentLanguage, t, runWithLanguage } from "./i18n.mjs";
 import { localeFromRequest, localeFromSnapshot, profileNameFromContext, readStoredLocale } from "./locale.mjs";
 import { createTextProjection } from "./text-projection.mjs";
 
 const scanTranslators = {
-  zh: createTranslator(messages, "zh"),
-  en: createTranslator(messages, "en"),
+  zh: createTranslator(catalogs, "zh"),
+  en: createTranslator(catalogs, "en"),
+  ru: createTranslator(catalogs, "ru"),
 };
 /**
  * Super Kanban — host service.
@@ -432,10 +432,10 @@ export function createKanbanService({ ctx, aiScanMaxMs, aiCatalogTimeoutMs, loca
     explicitAiAbort = null;
   }
 
-  /** Keep the display text available to both languages without relabeling the scan's generated data. */
+  /** Keep the display text available to every supported language without relabeling the scan's generated data. */
   function setScanMessage(render) {
-    const localized = { zh: render(scanTranslators.zh), en: render(scanTranslators.en) };
-    state.scan.message = localized[currentLanguage()];
+    const localized = { zh: render(scanTranslators.zh), en: render(scanTranslators.en), ru: render(scanTranslators.ru) };
+    state.scan.message = localized[currentLanguage()] ?? localized.en;
     scanMessages = { startedAt: state.scan.startedAt, original: state.scan.message, localized };
   }
 
@@ -800,7 +800,7 @@ export function createKanbanService({ ctx, aiScanMaxMs, aiCatalogTimeoutMs, loca
     return {
       ...scan,
       message: scan.state === "idle" && !scan.startedAt ? t("等待首次扫描")
-        : hasCurrentText ? messages.localized[currentLanguage()] : projection.text(scan.message),
+        : hasCurrentText ? (messages.localized[currentLanguage()] ?? messages.localized.en) : projection.text(scan.message),
     };
   }
 

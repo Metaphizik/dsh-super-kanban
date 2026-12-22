@@ -9,4 +9,4 @@
 # config here would be dead configuration that silently does nothing.
 - insert:
     - id: super-kanban
-      name: "dsh-super-kanban"
+      name: "dsh-super-kanban-ru"

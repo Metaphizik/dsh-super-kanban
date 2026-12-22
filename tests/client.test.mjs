@@ -1652,7 +1652,14 @@ test("English follows native locale and static label tables update after a langu
   assert.equal(registrations.get("sidebar.panellist").config.label(), "任务看板");
   assert.equal(plugin.displayLocale(), "zh-CN");
   active = "ru";
+  assert.equal(plugin.STATUS_META.done.label, "Готово");
+  assert.equal(plugin.FLOAT_TABS.acceptance, "Ожидает приёмки");
+  assert.equal(plugin.t("任务看板"), "Доска задач");
+  assert.equal(registrations.get("sidebar.panellist").config.label(), "Доска задач");
+  assert.equal(plugin.displayLocale(), "ru-RU");
+  active = "de";
   assert.equal(plugin.STATUS_META.done.label, "Done");
+  assert.equal(plugin.displayLocale(), "en");
 });
 
 test("changing locale refreshes projected board data and discards the preceding response", async () => {
