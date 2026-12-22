@@ -6,9 +6,7 @@ name: Release
 #   git tag -a vX.Y.Z -m "vX.Y.Z"
 #   git push --atomic origin HEAD:refs/heads/main refs/tags/vX.Y.Z
 #
-# Required repository secret: NPM_TOKEN (npm granular access token with publish
-# rights to the `dsh-super-kanban` package). Publishing fails with a clear
-# message when the secret is absent instead of silently skipping the release.
+# npm Trusted Publisher: topmindspace/dsh-super-kanban, release.yml (publish only).
 
 on:
   push:
@@ -68,7 +66,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
-      # `gh release create` writes the GitHub Release; provenance needs OIDC.
+      # `gh release create` writes the GitHub Release; npm publishing and provenance use OIDC.
       contents: write
       id-token: write
     steps:
@@ -79,11 +77,11 @@ jobs:
         uses: actions/setup-node@v7
         with:
           node-version: "22.19"
-          registry-url: "https://registry.npmjs.org"
+
+      - name: Install npm CLI for trusted publishing
+        run: npm install --global npm@11.21.3 --ignore-scripts --no-audit --no-fund
 
       - name: Publish with provenance
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
           package="$(node -p "require('./package.json').name")"
           version="$(node -p "require('./package.json').version")"
@@ -96,12 +94,8 @@ jobs:
             exit 0
           fi
           test "$status" = absent
-          if [ -z "${NODE_AUTH_TOKEN}" ]; then
-            echo "::error::NPM_TOKEN secret is missing. Configure a granular access token with publish rights, then re-run this workflow."
-            exit 1
-          fi
           if ! npm publish --registry=https://registry.npmjs.org --provenance --access public; then
-            echo "::error::npm publish failed for dsh-super-kanban@$version. Check that NPM_TOKEN still has publish rights, that the token is not expired, and that this version is not already published on npm."
+            echo "::error::npm publish failed for dsh-super-kanban@$version. Check the npm trusted publisher for $GITHUB_REPOSITORY (release.yml) and the registry version."
             exit 1
           fi
 

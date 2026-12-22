@@ -10,6 +10,14 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, "package.json"), "utf8"));
 const exists = (relative) => fs.existsSync(path.join(ROOT, relative));
 
+test("npm release uses OIDC without a registry token", () => {
+  const workflow = fs.readFileSync(path.join(ROOT, ".github/workflows/release.yml"), "utf8");
+  const publish = workflow.slice(workflow.indexOf("  publish:"));
+  assert.match(publish, /id-token: write/);
+  assert.match(publish, /npm install --global npm@11[.][0-9.]+[\s\S]*npm publish .*--provenance/);
+  assert.doesNotMatch(publish, /NODE_AUTH_TOKEN|NPM_TOKEN|registry-url:/);
+});
+
 test("source install and uninstall preserve an existing non-link package and manifest", (t) => {
   // Keep the fixture beside the scripts so Bash can use relative paths on
   // Windows too, without mixing native drive paths with Git Bash paths.
