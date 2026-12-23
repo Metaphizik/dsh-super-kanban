@@ -7205,7 +7205,9 @@ html[data-windows-titlebar] .sk-page[data-surface="page"] .sk-idea-mask{padding-
 .sk-floating{--sk-float-inset:max(16px,env(safe-area-inset-bottom));--sk-float-top:max(16px,env(safe-area-inset-top),var(--sk-window-caption,0px));
   --sk-float-available:calc(100dvh - var(--sk-float-inset) - var(--sk-float-top));
   --sk-float-panel-height:min(720px,var(--sk-float-available));
-  position:fixed;inset:auto;right:16px;display:grid;justify-items:end;gap:8px;height:auto;
+  /* Right-docked launcher: 16px edge inset + 23px (half of the 46px badge trigger)
+     so the cube and pinned cards stay clear of the host's right-edge progress/answer indicators. */
+  position:fixed;inset:auto;right:39px;display:grid;justify-items:end;gap:8px;height:auto;
   bottom:min(calc(var(--sk-float-inset) + var(--sk-float-offset,0px)),calc(100dvh - 64px));
   margin:0;padding:0;border:0;background:transparent;overflow:visible;
   max-width:calc(100vw - 32px);z-index:50;pointer-events:auto;color:var(--sk-ink);font:13px/1.45 var(--dsh-font-family-text-default,system-ui,sans-serif)}
