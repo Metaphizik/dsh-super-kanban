@@ -7305,7 +7305,7 @@ html[data-windows-titlebar]:not([data-fullscreen]) .sk-float-trigger{transform-o
 .sk-float-panel>.sk-float-notice{flex:none;max-width:none;margin:0 12px 8px;border-radius:8px;box-shadow:none;overflow-wrap:anywhere}
 .sk-floating .sk-modal-mask{padding:12px}
 /* ---------- review strip: finished turns pinned above the launcher ---------- */
-.sk-pin-stack{display:grid;gap:6px;justify-self:end;width:min(240px,calc(100vw - 32px));
+.sk-pin-stack{display:grid;gap:6px;justify-self:end;width:min(168px,calc(100vw - 32px));
   max-height:calc(100vh - var(--sk-float-offset,0px) - 120px);overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin}
 .sk-floating.is-left .sk-pin-stack{justify-self:start}
 .sk-pin-card{position:relative;display:flex;align-items:center;gap:8px;min-height:52px;padding:7px 8px 7px 9px;
