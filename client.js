@@ -13319,7 +13319,7 @@ button.sk-pin-open::after{content:"";position:absolute;inset:0}
     }
 
     function settingsChanges(baseline, next, latest = baseline) {
-      const sameDays = (a, b) => Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((day, index) => day === b[index]);
+      const sameDays = (a, b) => a === b || (Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((day, index) => day === b[index]));
       const { excludeWorkspaces: before, aiWorkDays: beforeDays, ...original } = baseline;
       const { excludeWorkspaces: after, aiWorkDays: afterDays, ...draft } = next;
       const patch = Object.fromEntries(Object.keys(draft).filter((key) => draft[key] !== original[key] && draft[key] !== latest[key])
@@ -13334,7 +13334,7 @@ button.sk-pin-open::after{content:"";position:absolute;inset:0}
     }
 
     function sameWorkDays(a, b) {
-      return Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((day, index) => day === b[index]);
+      return a === b || (Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((day, index) => day === b[index]));
     }
 
     function toggleWorkDay(days, day) {
