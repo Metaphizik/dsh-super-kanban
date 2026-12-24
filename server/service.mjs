@@ -88,6 +88,7 @@ import {
   ACCEPTANCE_TEXT_LIMIT,
   AI_CALLS_PER_SCAN_MAX,
   AI_CALLS_PER_SCAN_MIN,
+  aiWorkHoursOpen,
   ARTIFACT_LIMIT,
   createEmptyCache,
   createStore,
@@ -133,7 +134,12 @@ const MAX_SESSIONS_PER_TASK = 12;
 const MIN_AI_INTERVAL_MS = 180_000; // v2: same-session re-analysis cooldown
 /** v3 AI-phase guards (code constants, not user settings). */
 const AI_SCAN_MAX_MS = 600_000; // 10 min wall clock for the whole AI stage
-const AI_ERROR_COOLDOWN_MS = 300_000; // 5 min cooldown for sessions whose analysis failed
+const AI_ERROR_COOLDOWN_MS = 300_000; // 5 min base cooldown for sessions whose analysis failed
+const AI_ERROR_COOLDOWN_MAX_MS = 6 * 60 * 60_000; // per-session failure backoff cap
+/** Pause a failing route as a whole so an outage cannot drain the daily quota. */
+const AI_ROUTE_BREAKER_FAILURES = 3;
+const AI_ROUTE_BREAKER_BASE_MS = 15 * 60_000;
+const AI_ROUTE_BREAKER_MAX_MS = 6 * 60 * 60_000;
 const AI_CATALOG_TTL_MS = 30_000; // GET /ai/models cache
 const AI_CATALOG_TIMEOUT_MS = 12_000; // GET /ai/models and fallback-catalog timeout
 const FIELD_NAMES = ["title", "goal", "status", "progress", "priority", "tags", "issues", "nextSteps", "milestones"];
@@ -213,6 +219,8 @@ export function createKanbanService({ ctx, aiScanMaxMs, aiCatalogTimeoutMs, loca
   // The analyzer resolves the DSH native llm service lazily from `ctx`; a host
   // composition without one degrades AI analysis to the rules engine.
   const analyzer = createLlmAnalyzer({ ctx, logger, reserveUnit: reserveAiUnit });
+  // Route-wide failure circuit breaker (shared by scans, reset on success or route change).
+  const aiRouteCircuit = { key: null, failures: 0, blockedUntil: 0, backoffMs: 0 };
   const store = createStore({ dshHome, logger });
   let reportedLanguage = null;
   let backupFileInFlight = false;
@@ -376,14 +384,49 @@ export function createKanbanService({ ctx, aiScanMaxMs, aiCatalogTimeoutMs, loca
     }
   }
 
-  /** Record a failed analysis so the session cools down before the next try. */
   function aiRouteKey(route) { return JSON.stringify([route.provider, route.model]); }
 
+  function aiErrorCooldownMs(meta) {
+    const failures = Math.max(1, Math.min(16, Number(meta?.aiErrorCount) || 1));
+    return Math.min(AI_ERROR_COOLDOWN_MAX_MS, AI_ERROR_COOLDOWN_MS * 2 ** (failures - 1));
+  }
+
+  function routeCircuitOpen(route) {
+    return aiRouteCircuit.key === aiRouteKey(route) && Date.now() < aiRouteCircuit.blockedUntil;
+  }
+
+  function noteRouteCall(route, ok) {
+    const key = aiRouteKey(route);
+    if (ok) {
+      aiRouteCircuit.key = key;
+      aiRouteCircuit.failures = 0;
+      aiRouteCircuit.blockedUntil = 0;
+      aiRouteCircuit.backoffMs = 0;
+      return;
+    }
+    if (aiRouteCircuit.key !== key) {
+      aiRouteCircuit.key = key;
+      aiRouteCircuit.failures = 0;
+      aiRouteCircuit.blockedUntil = 0;
+      aiRouteCircuit.backoffMs = 0;
+    }
+    aiRouteCircuit.failures += 1;
+    if (aiRouteCircuit.failures < AI_ROUTE_BREAKER_FAILURES) return;
+    aiRouteCircuit.failures = 0;
+    aiRouteCircuit.backoffMs = aiRouteCircuit.backoffMs
+      ? Math.min(aiRouteCircuit.backoffMs * 2, AI_ROUTE_BREAKER_MAX_MS)
+      : AI_ROUTE_BREAKER_BASE_MS;
+    aiRouteCircuit.blockedUntil = Date.now() + aiRouteCircuit.backoffMs;
+  }
+
+  /** Record a failed analysis so the session cools down before the next try. */
   function markAiError(meta, route) {
     const entry = cache.sessions[meta.id] || { sigKey: meta.sigKey, meta };
+    const previous = entry.meta || meta;
     entry.meta = {
-      ...(entry.meta || meta),
+      ...previous,
       llmError: "llm-failed",
+      aiErrorCount: Math.max(0, Number(previous.aiErrorCount) || 0) + 1,
       aiErrorRoute: aiRouteKey(route),
       aiErrorAt: new Date().toISOString(),
     };
@@ -485,11 +528,17 @@ export function createKanbanService({ ctx, aiScanMaxMs, aiCatalogTimeoutMs, loca
     } else if (aiDeferredReason === "budget") {
       parts.push(t("本次 AI 预算已用完（{0} 次）其余仅规则", [Math.max(0, Math.round(Number(aiBudget) || 0))]));
       if (pending > 0) parts.push(t("剩余 {0} 个会话下次扫描继续", [pending]));
+    } else if (aiDeferredReason === "cooldown") {
+      parts.push(t("AI 通道连续调用失败，已暂停自动研判；其余会话仅用本地规则"));
+      if (pending > 0) parts.push(t("剩余 {0} 个会话下次扫描继续", [pending]));
+    } else if (aiDeferredReason === "hours") {
+      parts.push(t("非工作时段：自动 AI 研判未运行（{0}–{1}）", [state.settings.aiWorkStart, state.settings.aiWorkEnd]));
+      if (pending > 0) parts.push(t("剩余 {0} 个会话将在工作时段继续", [pending]));
     } else if (pending > 0) {
       parts.push(t("剩余 {0} 个会话下次扫描继续", [pending]));
     }
     if (state.scan.aiFailures > 0) parts.push(t("{0} 个会话研判失败{1}", [state.scan.aiFailures,
-      providerStopCode || aiDeferredReason === "daily" ? "" : t("，最早可在 5 分钟后重新扫描")]));
+      providerStopCode || aiDeferredReason === "daily" || aiDeferredReason === "cooldown" || aiDeferredReason === "hours" ? "" : t("，最早可在 5 分钟后重新扫描")]));
     const summary = parts.join(" · ");
     return state.scan.historicalSkipped ? summary + t(" · 跳过 {0} 个历史会话", [state.scan.historicalSkipped]) : summary;
   }
@@ -1030,6 +1079,7 @@ export function createKanbanService({ ctx, aiScanMaxMs, aiCatalogTimeoutMs, loca
       aiDigestBytes: digestBytes || 0,
       aiIgnored: ignored,
       aiSplitAttempt: null,
+      aiErrorCount: 0,
       // A successful analysis clears the previous failure/cooldown markers so a
       // stale error can never gate the next meaningful change.
       llmError: null,
@@ -1944,7 +1994,7 @@ export function createKanbanService({ ctx, aiScanMaxMs, aiCatalogTimeoutMs, loca
       meta.aiSplitAttempt === splitAttemptKey(meta, startingRoute);
     const cooling = meta => Boolean(meta?.aiErrorAt &&
       (!meta.aiErrorRoute || meta.aiErrorRoute === aiRouteKey(startingRoute)) &&
-      Date.now() - (Date.parse(meta.aiErrorAt) || 0) < AI_ERROR_COOLDOWN_MS);
+      Date.now() - (Date.parse(meta.aiErrorAt) || 0) < aiErrorCooldownMs(meta));
     const canPrepareDebt = startingRoute.ok && dailyAiRemaining() > 0;
     const cachedDebt = [];
     scanDigestBytes = [];
@@ -2150,6 +2200,16 @@ export function createKanbanService({ ctx, aiScanMaxMs, aiCatalogTimeoutMs, loca
       if (!state.settings.aiEnabled || scanCancel || stopped) {
         state.scan.aiBudget = 0;
         state.scan.aiPending = aiJobs.length;
+      } else if (state.scan.trigger === "automatic" && !aiWorkHoursOpen(state.settings, new Date())) {
+        // Automatic scans still update cards with local rules; the model waits
+        // for the configured work window. Explicit manual actions stay available.
+        state.scan.aiBudget = 0;
+        state.scan.aiPending = aiJobs.length;
+        state.scan.aiDailyUsed = state.usage.budgetUsed;
+        state.scan.aiDailyLimit = Number(state.settings.dailyAiCallLimit) || DEFAULT_SETTINGS.dailyAiCallLimit;
+        aiDeferredReason = "hours";
+        setScanMessage((t) => t("非工作时段：AI 研判已推迟到 {0}–{1}", [state.settings.aiWorkStart, state.settings.aiWorkEnd]));
+        logInfo("[super-kanban] outside AI work hours; rules only this scan");
       } else {
         const route = aiSelection(llmService());
         unavailableRoute = route.ok ? null : route;
@@ -2197,6 +2257,11 @@ export function createKanbanService({ ctx, aiScanMaxMs, aiCatalogTimeoutMs, loca
                 logWarn("[super-kanban] AI stage wall-clock limit reached; remaining sessions deferred");
                 break;
               }
+              if (routeCircuitOpen(route)) {
+                aiDeferredReason = "cooldown";
+                logWarn("[super-kanban] AI route paused after repeated failures; rules only for remaining sessions");
+                break;
+              }
               // Budget accounting uses analyzer attempts (failed analyses count
               // against the budget too), not just successful calls.
               const remaining = scanBudget - readAnalyzerBudget().calls;
@@ -2237,10 +2302,12 @@ export function createKanbanService({ ctx, aiScanMaxMs, aiCatalogTimeoutMs, loca
                     provider: route.provider,
                     model: route.model,
                     digest,
+                    sessionId: job.meta.id,
                     boundTask: taskIndex.bySession(job.meta.id),
                     signal: phaseSignal,
                   });
                   if (result.ok) {
+                    noteRouteCall(route, true);
                     state.scan.aiCalls += 1; // dispatched usage survives aborts and stale/rejected projections
                     if (!phaseSignal.aborted) {
                       try {
@@ -2262,6 +2329,7 @@ export function createKanbanService({ ctx, aiScanMaxMs, aiCatalogTimeoutMs, loca
                     aiBudgetExhausted = true;
                   } else if (result.code !== "aborted") {
                     state.scan.aiFailures += 1;
+                    noteRouteCall(route, false);
                     // Only confirmed route-wide failures stop new dispatches.
                     // Accepted in-flight calls retain their real result/usage.
                     const kind = modelFailureKind(result.code);
@@ -2272,7 +2340,7 @@ export function createKanbanService({ ctx, aiScanMaxMs, aiCatalogTimeoutMs, loca
                     // Defer cooldown metadata as well as successful verdicts.
                     // A failed call on an old log must not throttle its replacement.
                     job.failedRoute = route;
-                    logWarn("[super-kanban] LLM analysis degraded to rules");
+                    logWarn(`[super-kanban] LLM analysis degraded to rules (${String(result.code || "unknown").slice(0, 48)})`);
                   }
                 }),
               );
@@ -4004,9 +4072,12 @@ export function createKanbanService({ ctx, aiScanMaxMs, aiCatalogTimeoutMs, loca
             provider: route.provider,
             model: route.model,
             digest,
+            sessionId: meta.id,
             boundTask: selectedTask, focused: Boolean(splitPeers),
             signal,
           });
+          if (result.ok) noteRouteCall(route, true);
+          else if (!["budget-storage", "budget", "aborted"].includes(result.code)) noteRouteCall(route, false);
           persistExplicitAiUsage(result);
           tokens = readAnalyzerBudget().tokens;
           if (stopped) throw Object.assign(new Error(t("服务已停止")), { code: "stopped" });
@@ -4268,6 +4339,7 @@ export function createKanbanService({ ctx, aiScanMaxMs, aiCatalogTimeoutMs, loca
         assertExpectedRoute(payload, route);
         analyzer.resetBudget(Math.min(perScanAiLimit(), dailyRemaining, 1));
         const result = await analyzer.polish({ provider: route.provider, model: route.model, prompt: original, signal });
+        if (result.ok) noteRouteCall(route, true);
         // A dispatched unit and observed usage remain spent; a discarded draft
         // does not publish a successful polish, even if the provider finishes late.
         persistExplicitAiUsage(clientSignal.aborted ? { ok: false } : result);
@@ -4743,10 +4815,11 @@ export function createKanbanService({ ctx, aiScanMaxMs, aiCatalogTimeoutMs, loca
             const { _key, ...publicData } = data;
             data = publicData;
           }
-          if (modelSettings && ["aiEnabled", "aiProvider", "aiModel", "aiBudgetMode", "maxAiCallsPerScan", "dailyAiCallLimit"]
-            .some((key) => modelSettings[key] !== state.settings[key])) scanModelAbort?.abort();
+          if (modelSettings && ["aiEnabled", "aiProvider", "aiModel", "aiBudgetMode", "maxAiCallsPerScan", "dailyAiCallLimit",
+            "aiWorkHoursEnabled", "aiWorkStart", "aiWorkEnd", "aiWorkDays"]
+            .some((key) => JSON.stringify(modelSettings[key]) !== JSON.stringify(state.settings[key]))) scanModelAbort?.abort();
           if (modelSettings && ["aiEnabled", "aiProvider", "aiModel"]
-            .some((key) => modelSettings[key] !== state.settings[key])) explicitAiAbort?.abort();
+            .some((key) => JSON.stringify(modelSettings[key]) !== JSON.stringify(state.settings[key]))) explicitAiAbort?.abort();
           localSources.onCommandSettled(op, payload, connKey);
           if (op === "backup.restore") recoveryEpoch = randomUUID();
           if (op === "backup.restore" || op === "board.reset") lastManualScan = null;

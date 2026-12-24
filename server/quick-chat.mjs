@@ -1,7 +1,7 @@
 import { t } from "./i18n.mjs";
 import { randomUUID } from "node:crypto";
 import { badRequest, conflict, json, readBody } from "./http.mjs";
-import { assistantMessage, modelFailureAdvice, streamOnce } from "./native-llm.mjs";
+import { assistantMessage, modelFailureAdvice, providerSessionId, streamOnce } from "./native-llm.mjs";
 import { assertExpectedRoute } from "./ai-route.mjs";
 
 const INPUT_LIMIT = 4000;
@@ -152,8 +152,11 @@ export function createQuickChat({ llmService, resolveAiRoute, cleanupGraceMs = 3
         else controller.signal.addEventListener("abort", finishAbort, { once: true });
       });
       modelStarted = true;
+      const chatSessionId = providerSessionId(route.provider);
       const response = streamOnce({
         llm, ...route, signal: controller.signal,
+        // Only OpenCode providers need x-opencode-session; others must not receive a sessionId.
+        ...(chatSessionId === undefined ? {} : { sessionId: chatSessionId }),
         timeoutMs: CHAT_TIMEOUT_MS,
         system: systemPrompt(body.mode, reference),
         messages,

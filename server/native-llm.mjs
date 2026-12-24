@@ -39,6 +39,16 @@ export function llmAvailable(ctx) {
 export const TIMEOUT_MS = 60_000;
 export const MAX_OUTPUT_TOKENS = 4096;
 
+/** Providers whose API requires the OpenCode per-conversation header. */
+const OPENCODE_SESSION_PROVIDERS = new Set(["opencode", "opencode-go"]);
+
+/** Attach a session routing id only for OpenCode providers; every other provider gets no sessionId. */
+export function providerSessionId(provider, sessionId) {
+  if (!OPENCODE_SESSION_PROVIDERS.has(provider)) return undefined;
+  const value = typeof sessionId === "string" ? sessionId.trim() : "";
+  return value || `session-${randomUUID()}`;
+}
+
 /** DSH accepts a bare user input, but reads source.replayState on every
  * assistant turn. Only the text belongs here, never hidden provider state. */
 export function assistantMessage({ provider, model }, text) {
@@ -139,7 +149,7 @@ async function prepareCall({ llm, provider, model, signal, maxTokens = MAX_OUTPU
  * One provider attempt: accumulate text deltas, capture usage and the terminal
  * finish. Never throws for provider outcomes — they become `{ok:false, code}`.
  */
-async function collectStream({ llm, provider, model, system, messages, maxTokens = MAX_OUTPUT_TOKENS, onText, maxChars = 96_000 }, controller, reportUsage) {
+async function collectStream({ llm, provider, model, system, messages, sessionId, maxTokens = MAX_OUTPUT_TOKENS, onText, maxChars = 96_000 }, controller, reportUsage) {
   let text = "";
   let finish = null;
   let failureStage = "prepare-failed";
@@ -151,7 +161,12 @@ async function collectStream({ llm, provider, model, system, messages, maxTokens
     if (controller.signal.aborted) return { ok: false, code: "aborted" };
     failureStage = "llm-failed";
     const config = call ? { ...call.config } : { provider, model, maxTokens };
-    const options = { ...config, messages, system, signal: controller.signal };
+    // sessionId is request routing metadata (opencode-go requires it for the
+    // x-opencode-session header); it is not part of the recorded call config.
+    const options = {
+      ...config, messages, system, signal: controller.signal,
+      ...(sessionId === undefined ? {} : { sessionId }),
+    };
     const iterable = call ? call.stream(options) : llm.stream(options);
     for await (const chunk of iterable) {
       if (controller.signal.aborted) break;

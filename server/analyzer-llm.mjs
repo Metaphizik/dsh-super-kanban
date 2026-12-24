@@ -21,7 +21,7 @@ import { t } from "./i18n.mjs";
  * resolved lazily from `ctx`, and `createLlmAnalyzer({ ctx })` never throws
  * when the service is absent (analysis then degrades to the rules engine).
  */
-import { assistantMessage, llmOf, streamOnce, TIMEOUT_MS, MAX_OUTPUT_TOKENS } from "./native-llm.mjs";
+import { assistantMessage, llmOf, providerSessionId, streamOnce, TIMEOUT_MS, MAX_OUTPUT_TOKENS } from "./native-llm.mjs";
 import { setTimeout as delayFor } from "node:timers/promises";
 const POLISH_OUTPUT_TOKENS = 2400;
 export const PROMPT_POLISH_LIMIT = 3000;
@@ -252,13 +252,14 @@ export function createLlmAnalyzer({ ctx, logger, reserveUnit = () => true } = {}
    *   usage:{promptTokens:number, completionTokens:number, totalTokens:number},
    *   model:string, provider:string} | {ok:false, error:string, code:string}>}
    */
-  async function analyze({ provider, model, digest, boundTask = null, focused = false, signal } = {}) {
+  async function analyze({ provider, model, digest, boundTask = null, focused = false, signal, sessionId } = {}) {
     if (signal?.aborted) return { ok: false, error: "aborted", code: "aborted" };
     const llm = llmOf(ctx);
     if (!llm) return { ok: false, error: "llm service unavailable", code: "llm-unavailable" };
     if (!provider || !model) return { ok: false, error: "provider and model are required", code: "no-route" };
     const unavailable = acquireUnit("scan-call-budget-exhausted");
     if (unavailable) return unavailable;
+    const callSessionId = providerSessionId(provider, sessionId);
 
     const messages = [{ role: "user", content: [{ type: "text", text: buildUserText(digest, boundTask, focused) }] }];
     const system = SYSTEM_PROMPT();
@@ -271,7 +272,7 @@ export function createLlmAnalyzer({ ctx, logger, reserveUnit = () => true } = {}
       if (signal?.aborted) return { ok: false, error: "aborted", code: "aborted" };
       const attemptMessages = correction ? [...messages, ...correction] : messages;
       const outcome = await streamOnce({
-        llm, provider, model, system: compact ? compactSystemPrompt() : system, messages: attemptMessages, signal,
+        llm, provider, model, ...(callSessionId === undefined ? {} : { sessionId: callSessionId }), system: compact ? compactSystemPrompt() : system, messages: attemptMessages, signal,
       });
       budget.attempts += 1;
       if (outcome.usage) {
@@ -316,7 +317,7 @@ export function createLlmAnalyzer({ ctx, logger, reserveUnit = () => true } = {}
    * Optional one-shot prompt polish (task.polishPrompt). Counts against the
    * same budget and returns ok:false instead of throwing when unavailable.
    */
-  async function polish({ provider, model, prompt, signal } = {}) {
+  async function polish({ provider, model, prompt, signal, sessionId } = {}) {
     if (signal?.aborted) return { ok: false, error: "aborted", code: "aborted" };
     const text = typeof prompt === "string" ? prompt.trim() : "";
     if (!text) return { ok: false, error: "prompt-required", code: "invalid-input" };
@@ -327,10 +328,12 @@ export function createLlmAnalyzer({ ctx, logger, reserveUnit = () => true } = {}
     const unavailable = acquireUnit("call-budget-exhausted");
     if (unavailable) return unavailable;
     budget.calls += 1;
+    const callSessionId = providerSessionId(provider, sessionId);
     const outcome = await streamOnce({
       llm,
       provider,
       model,
+      ...(callSessionId === undefined ? {} : { sessionId: callSessionId }),
       system: POLISH_SYSTEM_PROMPT(),
       messages: [{ role: "user", content: [{ type: "text", text }] }],
       signal,

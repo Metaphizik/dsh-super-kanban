@@ -1710,6 +1710,23 @@ window.__ModuleLoader__.load({
   "本次 AI 阶段已达 10 分钟上限": "The AI phase reached its 10-minute limit",
   "剩余 {0} 个会话下次扫描继续": "Remaining: {0} sessions continue in the next scan",
   "本次 AI 预算已用完（{0} 次）其余仅规则": "This scan's AI budget is exhausted ({0} calls); rules only for the rest",
+  "AI 通道连续调用失败，已暂停自动研判；其余会话仅用本地规则": "The AI route failed repeatedly, so automatic AI analysis is paused; the remaining sessions use local rules only",
+  "非工作时段：自动 AI 研判未运行（{0}–{1}）": "Outside working hours: automatic AI analysis did not run ({0}–{1})",
+  "剩余 {0} 个会话将在工作时段继续": "The remaining {0} sessions will continue during working hours",
+  "非工作时段：AI 研判已推迟到 {0}–{1}": "Outside working hours: AI analysis deferred until {0}–{1}",
+  "仅在工作时段自动研判": "Automatic AI analysis only during working hours",
+  "自动扫描只在选定的本地日期和时间段调用模型；窗口之外仍会扫描，但只用本地规则更新卡片。手动重新研判、AI 润色和快问不受限制。": "Automatic scans call the model only on the selected local weekdays and within the chosen hours. Outside this window scans still run, but cards are updated by local rules only. Manual re-analysis, AI polishing and quick chat remain available at any time.",
+  "AI 工作时段": "AI working hours",
+  "开始时间": "Start time",
+  "结束时间": "End time",
+  "星期": "Weekdays",
+  "周一": "Mon",
+  "周二": "Tue",
+  "周三": "Wed",
+  "周四": "Thu",
+  "周五": "Fri",
+  "周六": "Sat",
+  "周日": "Sun",
   "{0} 个会话研判失败{1}": "{0} session analyses failed{1}",
   "，5 分钟后重试": "; retry in 5 minutes",
   "无法保存看板，请检查存储后重试": "Could not save the board. Check storage and retry.",
@@ -3786,6 +3803,23 @@ window.__ModuleLoader__.load({
   "本次 AI 阶段已达 10 分钟上限": "Этап ИИ достиг ограничения в 10 минут",
   "剩余 {0} 个会话下次扫描继续": "Осталось сессий: {0} — сканирование продолжится в следующий раз",
   "本次 AI 预算已用完（{0} 次）其余仅规则": "Лимит ИИ для этого сканирования исчерпан (вызовов: {0}); для остальных действуют только правила",
+  "AI 通道连续调用失败，已暂停自动研判；其余会话仅用本地规则": "Канал ИИ несколько раз подряд завершился ошибкой — автоматический ИИ-анализ приостановлен; для остальных сессий действуют локальные правила",
+  "非工作时段：自动 AI 研判未运行（{0}–{1}）": "Нерабочее время: автоматический ИИ-анализ не выполнялся ({0}–{1})",
+  "剩余 {0} 个会话将在工作时段继续": "Оставшиеся сессии ({0}) будут продолжены в рабочее время",
+  "非工作时段：AI 研判已推迟到 {0}–{1}": "Нерабочее время: ИИ-анализ отложен до {0}–{1}",
+  "仅在工作时段自动研判": "ИИ-анализ при сканировании только в рабочее время",
+  "自动扫描只在选定的本地日期和时间段调用模型；窗口之外仍会扫描，但只用本地规则更新卡片。手动重新研判、AI 润色和快问不受限制。": "Автоматические сканы вызывают модель только в выбранные дни и часы по местному времени. Вне этого окна сканирование продолжается, но карточки обновляются только локальными правилами. Ручная переоценка, ИИ-полировка и быстрый чат доступны всегда.",
+  "AI 工作时段": "Рабочие часы ИИ-анализа",
+  "开始时间": "Начало",
+  "结束时间": "Окончание",
+  "星期": "Дни недели",
+  "周一": "Пн",
+  "周二": "Вт",
+  "周三": "Ср",
+  "周四": "Чт",
+  "周五": "Пт",
+  "周六": "Сб",
+  "周日": "Вс",
   "{0} 个会话研判失败{1}": "Не удалось выполнить анализ сессий: {0}{1}",
   "，5 分钟后重试": "; повторите через 5 минут",
   "无法保存看板，请检查存储后重试": "Не удалось сохранить доску. Проверьте хранилище и повторите попытку.",
@@ -13285,10 +13319,12 @@ button.sk-pin-open::after{content:"";position:absolute;inset:0}
     }
 
     function settingsChanges(baseline, next, latest = baseline) {
-      const { excludeWorkspaces: before, ...original } = baseline;
-      const { excludeWorkspaces: after, ...draft } = next;
+      const sameDays = (a, b) => Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((day, index) => day === b[index]);
+      const { excludeWorkspaces: before, aiWorkDays: beforeDays, ...original } = baseline;
+      const { excludeWorkspaces: after, aiWorkDays: afterDays, ...draft } = next;
       const patch = Object.fromEntries(Object.keys(draft).filter((key) => draft[key] !== original[key] && draft[key] !== latest[key])
         .map((key) => [key, draft[key]]));
+      if (!sameDays(afterDays, beforeDays) && !sameDays(afterDays, latest.aiWorkDays)) patch.aiWorkDays = afterDays;
       const previous = new Set(before);
       const selected = new Set(after), applied = new Set(latest.excludeWorkspaces);
       const workspaceChanges = [...new Set([...previous, ...selected])]
@@ -13296,6 +13332,21 @@ button.sk-pin-open::after{content:"";position:absolute;inset:0}
         .map((id) => ({ id, excluded: selected.has(id) }));
       return { patch, workspaceChanges };
     }
+
+    function sameWorkDays(a, b) {
+      return Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((day, index) => day === b[index]);
+    }
+
+    function toggleWorkDay(days, day) {
+      const next = new Set(Array.isArray(days) ? days : []);
+      if (next.has(day)) next.delete(day);
+      else next.add(day);
+      return [...next].filter((value) => Number.isInteger(value) && value >= 1 && value <= 7).sort((a, b) => a - b);
+    }
+
+    const AI_WORK_DAY_OPTIONS = [
+      [1, "周一"], [2, "周二"], [3, "周三"], [4, "周四"], [5, "周五"], [6, "周六"], [7, "周日"],
+    ];
 
     function settingsFormValues(settings) {
         return {
@@ -13307,6 +13358,10 @@ button.sk-pin-open::after{content:"";position:absolute;inset:0}
           aiBudgetMode: settings.aiBudgetMode ?? AI_BUDGET_MODE_DEFAULT,
           maxAiCallsPerScan: settings.maxAiCallsPerScan ?? AI_MAX_CALLS_DEFAULT,
           dailyAiCallLimit: settings.dailyAiCallLimit || 150,
+          aiWorkHoursEnabled: settings.aiWorkHoursEnabled !== false,
+          aiWorkStart: settings.aiWorkStart || "09:00",
+          aiWorkEnd: settings.aiWorkEnd || "18:00",
+          aiWorkDays: Array.isArray(settings.aiWorkDays) ? settings.aiWorkDays.slice() : [1, 2, 3, 4, 5],
           excludeWorkspaces: Array.isArray(settings.excludeWorkspaces) ? settings.excludeWorkspaces.slice() : [],
         };
     }
@@ -13415,10 +13470,16 @@ button.sk-pin-open::after{content:"";position:absolute;inset:0}
         const before = originalSettings.current, next = { ...draft }, base = { ...before };
         let changed = false;
         for (const key of Object.keys(liveSettings)) {
-          if (key === "excludeWorkspaces" || before[key] === liveSettings[key]) continue;
+          if (key === "excludeWorkspaces" || key === "aiWorkDays" || before[key] === liveSettings[key]) continue;
           if (draft[key] === before[key] || draft[key] === liveSettings[key]) {
             base[key] = next[key] = liveSettings[key]; changed = true;
           }
+        }
+        if (!sameWorkDays(before.aiWorkDays, liveSettings.aiWorkDays) &&
+            (sameWorkDays(draft.aiWorkDays, before.aiWorkDays) || sameWorkDays(draft.aiWorkDays, liveSettings.aiWorkDays))) {
+          base.aiWorkDays = liveSettings.aiWorkDays;
+          next.aiWorkDays = liveSettings.aiWorkDays.slice();
+          changed = true;
         }
         if (JSON.stringify(before.excludeWorkspaces) !== JSON.stringify(liveSettings.excludeWorkspaces)) {
           const pending = settingsChanges(before, draft, liveSettings).workspaceChanges;
@@ -13441,7 +13502,8 @@ button.sk-pin-open::after{content:"";position:absolute;inset:0}
       const conflicts = Object.keys(changes.patch).filter(key => originalSettings.current[key] !== liveSettings[key]);
       const fieldLabels = { initialDays: t("活跃周期"), scanIntervalSeconds: t("扫描间隔"),
         dailyAiCallLimit: t("每日 AI 调用上限"), maxAiCallsPerScan: t("单次扫描 AI 调用上限"),
-        aiBudgetMode: t("AI 预算模式"), autoScan: t("自动扫描"), aiEnabled: t("AI 联网研判") };
+        aiBudgetMode: t("AI 预算模式"), autoScan: t("自动扫描"), aiEnabled: t("AI 联网研判"),
+        aiWorkHoursEnabled: t("仅在工作时段自动研判"), aiWorkStart: t("开始时间"), aiWorkEnd: t("结束时间"), aiWorkDays: t("星期") };
       const reviewHost = async () => {
         if (pendingRead.current) return;
         pendingRead.current = true; setReading(true);
@@ -13589,7 +13651,30 @@ button.sk-pin-open::after{content:"";position:absolute;inset:0}
                 h("button", { type: "button", className: cx("sk-switch", draft.aiEnabled && "on"), role: "switch",
                   "aria-checked": draft.aiEnabled, "aria-label": t("AI 联网研判"), "aria-describedby": titleId + "-privacy",
                   onClick: () => set({ aiEnabled: !draft.aiEnabled }) }, h("i"))),
-              h("div", { className: "sk-setting-line" },
+              draft.aiEnabled ? h(React.Fragment, null,
+                h("div", { className: "sk-setting-line" },
+                  h("div", null, h("b", null, t("仅在工作时段自动研判")),
+                    h("p", { id: titleId + "-workhours" },
+                      t("自动扫描只在选定的本地日期和时间段调用模型；窗口之外仍会扫描，但只用本地规则更新卡片。手动重新研判、AI 润色和快问不受限制。"))),
+                  h("button", { type: "button", className: cx("sk-switch", draft.aiWorkHoursEnabled && "on"), role: "switch",
+                    "aria-checked": draft.aiWorkHoursEnabled, "aria-label": t("仅在工作时段自动研判"), "aria-describedby": titleId + "-workhours",
+                    onClick: () => set({ aiWorkHoursEnabled: !draft.aiWorkHoursEnabled }) }, h("i"))),
+                draft.aiWorkHoursEnabled ? h("div", { className: "sk-settings-row is-stack", role: "group", "aria-label": t("AI 工作时段") },
+                  h("div", { className: "sk-inline-actions" },
+                    h("label", { className: "sk-field" }, h("span", { className: "sk-field-label" }, t("开始时间")),
+                      h("input", { type: "time", className: "sk-input", style: { width: "110px" }, value: draft.aiWorkStart,
+                        onChange: (event) => set({ aiWorkStart: event.target.value }) })),
+                    h("label", { className: "sk-field" }, h("span", { className: "sk-field-label" }, t("结束时间")),
+                      h("input", { type: "time", className: "sk-input", style: { width: "110px" }, value: draft.aiWorkEnd,
+                        onChange: (event) => set({ aiWorkEnd: event.target.value }) }))),
+                  h("div", { className: "sk-float-options", role: "group", "aria-label": t("星期") },
+                    AI_WORK_DAY_OPTIONS.map(([day, label]) => h("label", { key: day, className: "sk-settings-check" },
+                      h("input", { type: "checkbox", checked: draft.aiWorkDays.includes(day),
+                        onChange: () => set({ aiWorkDays: toggleWorkDay(draft.aiWorkDays, day) }) }), t(label))))) : null,
+                h("div", { className: "sk-setting-line" },
+                  h("div", null, h("b", null, t("模型")), h("p", { className: route?.ok === false && draft.aiEnabled ? "sk-setting-warn" : undefined }, settingsModelState(route))),
+                  h("button", { className: "sk-btn", type: "button", onClick: event => { if (!frozen()) onModel(event); } }, t("切换模型"))),
+              ) : h("div", { className: "sk-setting-line" },
                 h("div", null, h("b", null, t("模型")), h("p", { className: route?.ok === false && draft.aiEnabled ? "sk-setting-warn" : undefined }, settingsModelState(route))),
                 h("button", { className: "sk-btn", type: "button", onClick: event => { if (!frozen()) onModel(event); } }, t("切换模型"))),
               settingsHelp(t("数据与隐私"), t("关闭 AI 研判时，扫描只使用本地规则。看板数据留在本机，模型和凭证由 DSH 管理。"),

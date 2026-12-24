@@ -140,6 +140,51 @@ export function normalizeAiRoutePair(settings) {
   return settings;
 }
 
+export const DEFAULT_AI_WORK_START = "09:00";
+export const DEFAULT_AI_WORK_END = "18:00";
+export const DEFAULT_AI_WORK_DAYS = Object.freeze([1, 2, 3, 4, 5]);
+
+/** Normalize a HH:MM wall-clock time; returns null for invalid input. */
+export function normalizeWorkTime(value) {
+  if (typeof value !== "string") return null;
+  const match = /^([01]?\d|2[0-3]):([0-5]\d)$/.exec(value.trim());
+  return match ? `${match[1].padStart(2, "0")}:${match[2]}` : null;
+}
+
+function workMinutes(value, fallback) {
+  const normalized = normalizeWorkTime(value) || fallback;
+  const [hours, minutes] = normalized.split(":").map(Number);
+  return hours * 60 + minutes;
+}
+
+/** ISO weekday: Monday=1 … Sunday=7. */
+function isoWeekday(date) {
+  return ((date.getDay() + 6) % 7) + 1;
+}
+
+/**
+ * Whether automatic AI analysis is allowed at `now` in the machine's local
+ * time. Disabled setting means always allowed. Ranges with start > end run
+ * overnight and belong to the weekday on which they started.
+ */
+export function aiWorkHoursOpen(settings, now = new Date()) {
+  if (!settings?.aiWorkHoursEnabled) return true;
+  const start = workMinutes(settings.aiWorkStart, DEFAULT_AI_WORK_START);
+  const end = workMinutes(settings.aiWorkEnd, DEFAULT_AI_WORK_END);
+  const rawDays = Array.isArray(settings.aiWorkDays) ? settings.aiWorkDays : DEFAULT_AI_WORK_DAYS;
+  const days = new Set(rawDays.filter((day) => Number.isInteger(day) && day >= 1 && day <= 7));
+  const minutes = now.getHours() * 60 + now.getMinutes();
+  if (start === end) return days.has(isoWeekday(now));
+  if (start < end) return days.has(isoWeekday(now)) && minutes >= start && minutes < end;
+  if (minutes >= start) return days.has(isoWeekday(now));
+  if (minutes < end) {
+    const previous = new Date(now);
+    previous.setDate(previous.getDate() - 1);
+    return days.has(isoWeekday(previous));
+  }
+  return false;
+}
+
 export const DEFAULT_SETTINGS = {
   autoScan: true,
   scanIntervalSeconds: 120,
@@ -163,6 +208,11 @@ export const DEFAULT_SETTINGS = {
   aiModel: "",
   /** "auto" = min(due sessions, daily remaining); "fixed" = maxAiCallsPerScan. */
   aiBudgetMode: "auto",
+  // Automatic scans run the model only inside this local-time window.
+  aiWorkHoursEnabled: true,
+  aiWorkStart: DEFAULT_AI_WORK_START,
+  aiWorkEnd: DEFAULT_AI_WORK_END,
+  aiWorkDays: [...DEFAULT_AI_WORK_DAYS],
 };
 
 /**
@@ -255,7 +305,7 @@ export function emptyScanState() {
     aiPending: 0,
     aiFailures: 0,
     aiFallbackReason: null,
-    aiDeferredReason: null, // null | "budget" | "time" | "daily" | "settings"
+    aiDeferredReason: null, // null | "budget" | "time" | "daily" | "settings" | "cooldown" | "hours"
     message: t("等待首次扫描"),
     error: null,
   };
@@ -732,6 +782,19 @@ export function normalizeSettingsPatch(patch) {
   }
   if (hasNumber(patch.dailyAiCallLimit)) {
     result.dailyAiCallLimit = Math.min(500, Math.max(10, Math.round(Number(patch.dailyAiCallLimit))));
+  }
+  if (typeof patch.aiWorkHoursEnabled === "boolean") result.aiWorkHoursEnabled = patch.aiWorkHoursEnabled;
+  if (typeof patch.aiWorkStart === "string") {
+    const value = normalizeWorkTime(patch.aiWorkStart);
+    if (value) result.aiWorkStart = value;
+  }
+  if (typeof patch.aiWorkEnd === "string") {
+    const value = normalizeWorkTime(patch.aiWorkEnd);
+    if (value) result.aiWorkEnd = value;
+  }
+  if (Array.isArray(patch.aiWorkDays)) {
+    result.aiWorkDays = [...new Set(patch.aiWorkDays.filter((day) =>
+      Number.isInteger(day) && day >= 1 && day <= 7))].sort((a, b) => a - b);
   }
   return result;
 }
